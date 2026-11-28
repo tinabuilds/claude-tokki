@@ -1,6 +1,7 @@
 // Sim stand-in for makerworld.cpp: no network. SIM_MW="fans,likes,downloads[,points,boosts,comments]"
 // fills the page (three numbers = public mode, six = points mode); unset = never signed in.
 // SIM_MW_LINK=<n> forces a mw_link_t (e.g. 3 = token expired).
+// SIM_MW_PRINTS=<n> sets the summed print count.
 // SIM_MW_NAME / SIM_MW_AVATAR=<png> set the display name and avatar.
 #include "makerworld.h"
 #include <stdio.h>
@@ -20,6 +21,7 @@ void makerworld_init(void) {
         st.link = MW_ONLINE;
         st.seq = 1;
     }
+    if (getenv("SIM_MW_PRINTS")) st.prints = atoi(getenv("SIM_MW_PRINTS"));
     strcpy(st.name, getenv("SIM_MW_NAME") ? getenv("SIM_MW_NAME") : "Tinabuilds");
     const char* av = getenv("SIM_MW_AVATAR");   // path to a small PNG
     if (av) {

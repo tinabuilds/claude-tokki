@@ -6,9 +6,10 @@
 // (makerworld.com sits behind a bot wall; the app API host does not).
 // Sign-in is Bambu's email-code login, so Google/Apple accounts work and no
 // password ever reaches the board. Two modes, picked at sign-in:
-//   public — keep only the user id; show followers / likes / downloads
+//   public — keep only the user id; show downloads / prints
 //   points — also keep the login token (90 days); add points, boosts
 //            received and unread comments + replies
+// prints = sum of printCount over every published model (no profile total exists).
 // Hardware: makerworld.cpp. Sim: boards/sim/makerworld_sim.cpp.
 
 enum mw_link_t {
@@ -23,6 +24,7 @@ struct MakerWorldState {
     bool     has_data;       // at least one fetch landed
     bool     has_points;     // points mode (token kept)
     int      fans, likes, downloads;
+    int      prints;         // successful prints of your models, all models summed
     int      points, boosts;  // boosts = total boosts ever received on your models
     int      new_comments;   // unread comments + replies only, not other notifications
     char     name[32];       // MakerWorld display name

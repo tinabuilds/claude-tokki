@@ -183,13 +183,70 @@ static bool fetch_avatar() {
     return !why;
 }
 
+// Downloads and prints summed over every published model - the same totals
+// the MakerWorld profile page shows (the profile API's downloadCount is a
+// different, larger number). Pages through the public model list keeping only
+// the two counts (the full list is ~10 KB per model; the filter streams past
+// the rest). Returns false on failure so the old numbers stay on screen.
+static bool fetch_model_totals(int* downloads, int* prints) {
+    JsonDocument filter;
+    filter["total"] = true;
+    filter["hits"][0]["printCount"] = true;
+    filter["hits"][0]["downloadCount"] = true;
+    int sum = 0, dl = 0, total = 0, offset = 0;
+    const int PAGE = 20;    // ~10 KB per model: a page fits the PSRAM buffer with room to spare
+    do {
+        WiFiClientSecure net;
+        net.setCACert(BAMBU_API_ROOT_CA);
+        HTTPClient http;
+        http.setTimeout(15000);
+        http.useHTTP10(true);   // no chunked encoding, so the body is plain JSON
+        String url = String(API) + "/v1/design-service/published/" + uid +
+                     "/design?offset=" + offset + "&limit=" + PAGE;
+        if (!http.begin(net, url)) return false;
+        http.setUserAgent("Bambooboo/1.1");
+        int st = http.GET();
+        // The API sends no Content-Length and closes when done; parsing straight
+        // off the TLS stream ends early (IncompleteInput). Read the page into
+        // PSRAM until the connection closes, then parse it.
+        const size_t CAP = 400 * 1024;
+        char* body = st == 200 ? (char*)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM) : nullptr;
+        size_t got = 0;
+        if (body) {
+            WiFiClient* in = http.getStreamPtr();
+            uint32_t t0 = millis(), last = millis();
+            while (got < CAP - 1 && millis() - t0 < 30000 && millis() - last < 5000) {
+                int n = in->available() ? in->read((uint8_t*)body + got, CAP - 1 - got) : 0;
+                if (n > 0) { got += n; last = millis(); }
+                else if (!in->connected()) break;
+                else delay(5);
+            }
+        }
+        http.end();
+        JsonDocument d;
+        // model entries nest deeper than ArduinoJson's default limit of 10
+        DeserializationError err = body
+            ? deserializeJson(d, body, got, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(32))
+            : DeserializationError::NoMemory;
+        free(body);
+        if (err) { task_log("mw: model list fetch failed (%d, %s, %u bytes)", st, err.c_str(), (unsigned)got); return false; }
+        JsonArray hits = d["hits"];
+        for (JsonVariant h : hits) { sum += h["printCount"] | 0; dl += h["downloadCount"] | 0; }
+        total = d["total"] | 0;
+        if (hits.size() == 0) break;
+        offset += hits.size();
+    } while (offset < total && offset < 1000);
+    *downloads = dl;
+    *prints = sum;
+    return true;
+}
+
 // Returns true when the numbers were refreshed.
 static bool fetch() {
     String resp;
     JsonDocument filter;
     filter["fanCount"] = true;
     filter["likeCount"] = true;
-    filter["downloadCount"] = true;
     filter["point"] = true;
     filter["name"] = true;
     filter["avatar"] = true;
@@ -205,7 +262,6 @@ static bool fetch() {
         }
         next.fans = d["fanCount"] | 0;
         next.likes = d["likeCount"] | 0;
-        next.downloads = d["downloadCount"] | 0;
         next.points = d["point"] | 0;
         strlcpy(next.name, d["name"] | "", sizeof(next.name));
         avatar_url = d["avatar"] | "";
@@ -228,10 +284,11 @@ static bool fetch() {
         }
         next.fans = d["fanCount"] | 0;
         next.likes = d["likeCount"] | 0;
-        next.downloads = d["downloadCount"] | 0;
         strlcpy(next.name, d["name"] | "", sizeof(next.name));
         avatar_url = d["avatar"] | "";
     }
+    int dl, prints;
+    if (fetch_model_totals(&dl, &prints)) { next.downloads = dl; next.prints = prints; }
     if (avatar_url.length() && avatar_url != avatar_loaded && fetch_avatar()) {
         avatar_loaded = avatar_url;
         next.avatar_seq++;

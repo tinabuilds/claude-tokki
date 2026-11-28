@@ -8,6 +8,7 @@
 #include "logo.h"
 #include "clawd_still.h"
 #include "icons.h"
+#include "stat_icons.h"
 #include "bambu_logo.h"
 #include "hal/board_caps.h"
 
@@ -252,13 +253,15 @@ static lv_obj_t* pr_dots[PRINTER_TRAYS];
 
 // MakerWorld, folded into the printer page. Once signed in the page switches
 // to a combined layout: a smaller print ring (percent, layer and file name
-// inside it), print status in the title slot, three lime stats along the
-// bottom, and an envelope in the top-right corner for unread comments + replies.
-#define CB_STATS 3
+// inside it), print status in the title slot, lime stats along the bottom
+// (downloads / prints / boosts / points; downloads / prints in public mode), and an envelope in the top-right corner for unread comments + replies.
+#define CB_STATS 4               // most stats on screen (points mode); public mode shows 2
 static lv_obj_t* lbl_cb_status;    // title slot: "1h 46m left" / "Printer idle" / ...
-static lv_obj_t* lbl_cb_num[CB_STATS];   // points / followers / boosts (followers / likes / downloads in public mode)
-static lv_obj_t* lbl_cb_cap[CB_STATS];
-static lv_obj_t* cb_small_ring[2];   // idle view: rings around the two corner stats
+static lv_obj_t* lbl_cb_num[CB_STATS];   // the last one is the headline (big ring on the idle card)
+static lv_obj_t* lbl_cb_cap[CB_STATS];   // only used for "sign in again"; stats are labelled by icons
+static lv_obj_t* img_cb_icon[CB_STATS];
+static const int GIFT_CARD_POINTS = 490;  // a $40 gift card in the US points store: the idle ring fills toward it
+static lv_obj_t* cb_small_ring[CB_STATS - 1];   // idle view: rings around the non-headline stats
 static lv_obj_t* cb_avatar_wrap;     // idle view: round avatar + name in the title slot
 static lv_obj_t* cb_avatar_img;
 static lv_obj_t* lbl_cb_name;
@@ -266,8 +269,8 @@ static lv_image_dsc_t cb_avatar_dsc;
 static uint32_t  cb_avatar_seq = 0;
 
 // Count-up: each stat eases from its old value to a new one instead of jumping
-enum { ST_POINTS, ST_FANS, ST_BOOSTS, ST_LIKES, ST_DOWNLOADS, ST_COUNT };
-static int st_target[ST_COUNT] = {-1, -1, -1, -1, -1};
+enum { ST_POINTS, ST_BOOSTS, ST_PRINTS, ST_DOWNLOADS, ST_COUNT };
+static int st_target[ST_COUNT] = {-1, -1, -1, -1};
 static int st_shown[ST_COUNT];
 static lv_obj_t* mw_mail;          // envelope outline
 static lv_obj_t* mw_mail_flap;     // the "V" across it
@@ -1017,6 +1020,33 @@ static void fmt_count(int n, char* buf, size_t len) {
     if (l > 3 && buf[l - 3] == '.' && buf[l - 2] == '0') { buf[l - 3] = buf[l - 1]; buf[l - 2] = '\0'; }
 }
 
+// Stat icons, A8 (tinted by image_recolor). [kind][0] = 32 px row, [kind][1] = 24 px ring
+enum { IC_DOWNLOAD, IC_PRINT, IC_BOOST, IC_POINTS, IC_COUNT };
+static lv_image_dsc_t stat_icon_dsc[IC_COUNT][2];
+static const lv_image_dsc_t* stat_icon(int kind, bool small) {
+    static bool ready = false;
+    if (!ready) {
+        const uint8_t* src[IC_COUNT][2] = {
+            {stat_icon_download_32, stat_icon_download_24}, {stat_icon_print_32, stat_icon_print_24},
+            {stat_icon_boost_32, stat_icon_boost_24},       {stat_icon_points_32, stat_icon_points_24}};
+        for (int k = 0; k < IC_COUNT; k++)
+            for (int z = 0; z < 2; z++) {
+                int n = z ? 24 : 32;
+                lv_image_dsc_t* d = &stat_icon_dsc[k][z];
+                memset(d, 0, sizeof(*d));
+                d->header.magic = LV_IMAGE_HEADER_MAGIC;
+                d->header.cf = LV_COLOR_FORMAT_A8;
+                d->header.w = n;
+                d->header.h = n;
+                d->header.stride = n;
+                d->data = src[k][z];
+                d->data_size = n * n;
+            }
+        ready = true;
+    }
+    return &stat_icon_dsc[kind][small ? 1 : 0];
+}
+
 static lv_obj_t* make_stat(lv_obj_t* parent, const lv_font_t* font) {
     lv_obj_t* l = make_ring_label(parent, font, COL_BAMBU);
     lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
@@ -1027,7 +1057,7 @@ static void build_mw_widgets(lv_obj_t* parent) {
     build_mw_mail(parent);
     lbl_cb_status = make_ring_label(parent, &font_styrene_24, COL_TEXT);
     lv_obj_add_flag(lbl_cb_status, LV_OBJ_FLAG_HIDDEN);
-    for (int i = 0; i < 2; i++) {   // drawn first so the numbers sit on top
+    for (int i = 0; i < CB_STATS - 1; i++) {   // drawn first so the numbers sit on top
         cb_small_ring[i] = lv_arc_create(parent);
         lv_obj_set_size(cb_small_ring[i], CB_SMALL_D, CB_SMALL_D);
         lv_arc_set_bg_angles(cb_small_ring[i], 0, 360);
@@ -1044,6 +1074,12 @@ static void build_mw_widgets(lv_obj_t* parent) {
     for (int i = 0; i < CB_STATS; i++) {
         lbl_cb_num[i] = make_stat(parent, &font_tiempos_84);
         lbl_cb_cap[i] = make_stat(parent, &font_styrene_20);
+        img_cb_icon[i] = lv_image_create(parent);
+        lv_obj_set_style_image_recolor(img_cb_icon[i], COL_BAMBU, 0);
+        lv_obj_set_style_image_recolor_opa(img_cb_icon[i], LV_OPA_COVER, 0);
+        lv_obj_clear_flag(img_cb_icon[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(img_cb_icon[i], LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_add_flag(img_cb_icon[i], LV_OBJ_FLAG_HIDDEN);
     }
 
     cb_avatar_wrap = lv_obj_create(parent);   // circle that clips the square avatar
@@ -1094,8 +1130,9 @@ static void set_ring_geometry(bool combo) {
     lv_obj_t* classic_only[] = {lbl_pr_pct_sym, lbl_pr_line1};
     for (lv_obj_t* o : classic_only) if (combo) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
     if (!combo) {
-        lv_obj_t* idle_only[] = {cb_small_ring[0], cb_small_ring[1], cb_avatar_wrap, lbl_cb_name};
-        for (lv_obj_t* o : idle_only) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+        for (lv_obj_t* o : cb_small_ring) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(cb_avatar_wrap, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(lbl_cb_name, LV_OBJ_FLAG_HIDDEN);
     }
     lv_obj_set_style_arc_color(arc_print, COL_PANEL, LV_PART_MAIN);   // idle view tints it
     lv_obj_set_style_arc_opa(arc_print, LV_OPA_COVER, LV_PART_MAIN);
@@ -1105,6 +1142,7 @@ static void set_ring_geometry(bool combo) {
         if (combo) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
         else       lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
     }
+    if (!combo) for (lv_obj_t* o : img_cb_icon) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void render_combo(void);
@@ -1228,20 +1266,25 @@ static void render_combo(void) {
     }
 
     // ---- stats (slot values drive the count-up)
-    int sl[CB_STATS];
-    const char* caps[CB_STATS];
+    // left to right the way points come in: downloads → prints → boosts → points.
+    // The last slot is the headline the idle card puts in the big ring.
+    int sl[CB_STATS], icon[CB_STATS];
+    int n = 0;
+    sl[n] = ST_DOWNLOADS; icon[n++] = IC_DOWNLOAD;
+    sl[n] = ST_PRINTS;    icon[n++] = IC_PRINT;
     if (ms->has_points) {
-        sl[0] = ST_FANS;  caps[0] = ms->fans == 1 ? "follower" : "followers";
-        sl[1] = ST_POINTS; caps[1] = "points";
-        sl[2] = ST_BOOSTS; caps[2] = ms->boosts == 1 ? "boost" : "boosts";
-    } else {
-        sl[0] = ST_LIKES; caps[0] = "likes";
-        sl[1] = ST_FANS;  caps[1] = ms->fans == 1 ? "follower" : "followers";
-        sl[2] = ST_DOWNLOADS; caps[2] = "downloads";
+        sl[n] = ST_BOOSTS; icon[n++] = IC_BOOST;
+        sl[n] = ST_POINTS; icon[n++] = IC_POINTS;
     }
-    const int val[ST_COUNT] = {ms->points, ms->fans, ms->boosts, ms->likes, ms->downloads};
-    char txt[CB_STATS][16];
+    const int head = n - 1;
     for (int i = 0; i < CB_STATS; i++) {
+        lv_obj_add_flag(lbl_cb_cap[i], LV_OBJ_FLAG_HIDDEN);
+        if (i < n) { lv_obj_clear_flag(lbl_cb_num[i], LV_OBJ_FLAG_HIDDEN); lv_obj_clear_flag(img_cb_icon[i], LV_OBJ_FLAG_HIDDEN); }
+        else       { lv_obj_add_flag(lbl_cb_num[i], LV_OBJ_FLAG_HIDDEN);   lv_obj_add_flag(img_cb_icon[i], LV_OBJ_FLAG_HIDDEN); }
+    }
+    const int val[ST_COUNT] = {ms->points, ms->boosts, ms->prints, ms->downloads};
+    char txt[CB_STATS][16];
+    for (int i = 0; i < n; i++) {
         if (ok) stat_text(sl[i], val[sl[i]], txt[i], sizeof(txt[i]));
         else    strcpy(txt[i], "0");
     }
@@ -1280,13 +1323,22 @@ static void render_combo(void) {
         lv_obj_add_flag(lbl_pr_word, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(lbl_pr_pct, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_style_text_color(lbl_pr_caption, COL_DIM, 0);
-        lv_label_set_text(lbl_pr_caption, ms->has_points ? "POINTS" : "FOLLOWERS");
+        lv_label_set_text(lbl_pr_caption, ms->has_points ? "POINTS" : "PRINTS");
         lv_obj_align(lbl_pr_caption, LV_ALIGN_TOP_MID, 0, CB_CY - 70);
         lv_obj_set_style_text_color(lbl_pr_pct, COL_BAMBU, 0);
         static const lv_font_t* const big[] = {&font_tiempos_120, &font_tiempos_84};
-        fit_number(lbl_pr_pct, txt[1], inner, big, 2);
+        fit_number(lbl_pr_pct, txt[head], inner, big, 2);
         int h = lv_obj_get_height(lbl_pr_pct);
         lv_obj_align(lbl_pr_pct, LV_ALIGN_TOP_MID, 0, CB_CY - h / 2 + 8);
+        if (ms->has_points) {
+            // the ring fills toward the next $40 gift card
+            int p = ms->points < 0 ? 0 : ms->points;
+            lv_arc_set_value(arc_print, p >= GIFT_CARD_POINTS ? 100 : p * 100 / GIFT_CARD_POINTS);
+            if (p >= GIFT_CARD_POINTS) snprintf(buf, sizeof(buf), "$40 card ready");
+            else                       snprintf(buf, sizeof(buf), "%d to $40", GIFT_CARD_POINTS - p);
+            lv_label_set_text(lbl_pr_line2, buf);
+            lv_obj_align(lbl_pr_line2, LV_ALIGN_TOP_MID, 0, CB_CY + 64);
+        }
     } else {
         lv_obj_add_flag(lbl_pr_pct, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(lbl_pr_word, LV_OBJ_FLAG_HIDDEN);
@@ -1301,44 +1353,60 @@ static void render_combo(void) {
 
     // ---- bottom stats
     if (idle_card) {
-        // corner stats in their own small rings; the headline lives in the big ring
-        lv_obj_add_flag(lbl_cb_num[1], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(lbl_cb_cap[1], LV_OBJ_FLAG_HIDDEN);
+        // the headline lives in the big ring; the rest sit in small rings along the bottom
+        lv_obj_add_flag(lbl_cb_num[head], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(img_cb_icon[head], LV_OBJ_FLAG_HIDDEN);
+        const int rings = n - 1;
         const int ry = CB_CY + CB_RING_D / 2 + 4 + CB_SMALL_D / 2 - 18;   // ring centre y
-        const int rx[2] = {CB_SMALL_D / 2 + 14, L.scr_w - CB_SMALL_D / 2 - 14};
         static const lv_font_t* const small[] = {&font_tiempos_56, &font_tiempos_34};
-        for (int k = 0; k < 2; k++) {
-            int i = k == 0 ? 0 : 2;
+        for (int k = 0; k < CB_STATS - 1; k++) {
+            if (k >= rings) { lv_obj_add_flag(cb_small_ring[k], LV_OBJ_FLAG_HIDDEN); continue; }
+            // one ring: centre, under the big ring's gap; two: both corners; three: corners + centre
+            const int edge_l = CB_SMALL_D / 2 + 14, edge_r = L.scr_w - CB_SMALL_D / 2 - 14;
+            int rx = rings == 1 ? L.scr_w / 2 : edge_l + (edge_r - edge_l) * k / (rings - 1);
+            int i = k;
             lv_obj_clear_flag(cb_small_ring[k], LV_OBJ_FLAG_HIDDEN);
-            lv_obj_set_pos(cb_small_ring[k], rx[k] - CB_SMALL_D / 2, ry - CB_SMALL_D / 2);
+            lv_obj_set_pos(cb_small_ring[k], rx - CB_SMALL_D / 2, ry - CB_SMALL_D / 2);
             lv_obj_set_style_opa(lbl_cb_num[i], LV_OPA_COVER, 0);
             fit_number(lbl_cb_num[i], txt[i], CB_SMALL_D - 30, small, 2);
-            lv_label_set_text(lbl_cb_cap[i], caps[i]);
-            lv_obj_set_style_text_font(lbl_cb_cap[i], &font_styrene_16, 0);
-            lv_obj_set_style_text_color(lbl_cb_cap[i], COL_DIM, 0);
-            lv_obj_update_layout(lbl_cb_cap[i]);
+            lv_image_set_src(img_cb_icon[i], stat_icon(icon[i], true));
+            lv_obj_set_style_image_recolor(img_cb_icon[i], COL_DIM, 0);
             int nh = lv_obj_get_height(lbl_cb_num[i]);
-            lv_obj_set_pos(lbl_cb_num[i], rx[k] - lv_obj_get_width(lbl_cb_num[i]) / 2, ry - nh / 2 - 8);
-            lv_obj_set_pos(lbl_cb_cap[i], rx[k] - lv_obj_get_width(lbl_cb_cap[i]) / 2, ry + nh / 2 - 10);
+            lv_obj_set_pos(lbl_cb_num[i], rx - lv_obj_get_width(lbl_cb_num[i]) / 2, ry - nh / 2 - 10);
+            lv_obj_set_pos(img_cb_icon[i], rx - 12, ry + nh / 2 - 8);
         }
     } else {
-        lv_obj_add_flag(cb_small_ring[0], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(cb_small_ring[1], LV_OBJ_FLAG_HIDDEN);
+        for (lv_obj_t* o : cb_small_ring) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
         const int top = CB_CY + CB_RING_D / 2 + 4;
-        const int col_w = L.scr_w / CB_STATS - 16;   // keep clear of the panel edge and the neighbours
+        const int col = (L.scr_w - 12) / n;          // 6 px clear of each panel edge
+        const int col_w = col - 12;                  // and of the neighbours
         static const lv_font_t* const row[] = {&font_tiempos_84, &font_tiempos_56};
-        for (int i = 0; i < CB_STATS; i++) {
-            int cx = L.scr_w * (2 * i + 1) / (2 * CB_STATS) + (i == 0 ? 6 : i == CB_STATS - 1 ? -6 : 0);
-            lv_obj_set_style_opa(lbl_cb_num[i], ok ? LV_OPA_COVER : LV_OPA_30, 0);
+        // one size for the whole row: the widest number decides
+        const lv_font_t* row_font = row[0];
+        for (int i = 0; i < n; i++) {
             fit_number(lbl_cb_num[i], txt[i], col_w, row, 2);
+            if (lv_obj_get_style_text_font(lbl_cb_num[i], LV_PART_MAIN) != row[0]) row_font = row[1];
+        }
+        for (int i = 0; i < n; i++) {
+            int cx = 6 + col * i + col / 2;
+            lv_obj_set_style_opa(lbl_cb_num[i], ok ? LV_OPA_COVER : LV_OPA_30, 0);
+            lv_obj_set_style_text_font(lbl_cb_num[i], row_font, 0);
+            lv_obj_update_layout(lbl_cb_num[i]);
             int ny = lv_obj_get_style_text_font(lbl_cb_num[i], LV_PART_MAIN) == &font_tiempos_84 ? top : top + 16;
-            bool expired_note = i == 1 && ms->link == MW_EXPIRED;
-            lv_label_set_text(lbl_cb_cap[i], expired_note ? "sign in again" : caps[i]);
-            lv_obj_set_style_text_font(lbl_cb_cap[i], &font_styrene_20, 0);
-            lv_obj_set_style_text_color(lbl_cb_cap[i], expired_note ? COL_RED : COL_BAMBU, 0);
-            lv_obj_update_layout(lbl_cb_cap[i]);
             lv_obj_set_pos(lbl_cb_num[i], cx - lv_obj_get_width(lbl_cb_num[i]) / 2, ny);
-            lv_obj_set_pos(lbl_cb_cap[i], cx - lv_obj_get_width(lbl_cb_cap[i]) / 2, top + 76);
+            if (i == head && ms->link == MW_EXPIRED) {   // a word, not an icon: this one needs reading
+                lv_obj_add_flag(img_cb_icon[i], LV_OBJ_FLAG_HIDDEN);
+                lv_obj_clear_flag(lbl_cb_cap[i], LV_OBJ_FLAG_HIDDEN);
+                lv_label_set_text(lbl_cb_cap[i], "sign in again");
+                lv_obj_set_style_text_font(lbl_cb_cap[i], &font_styrene_16, 0);
+                lv_obj_set_style_text_color(lbl_cb_cap[i], COL_RED, 0);
+                lv_obj_update_layout(lbl_cb_cap[i]);
+                lv_obj_set_pos(lbl_cb_cap[i], cx - lv_obj_get_width(lbl_cb_cap[i]) / 2, top + 80);
+            } else {
+                lv_image_set_src(img_cb_icon[i], stat_icon(icon[i], false));
+                lv_obj_set_style_image_recolor(img_cb_icon[i], COL_BAMBU, 0);
+                lv_obj_set_pos(img_cb_icon[i], cx - 16, top + 78);
+            }
         }
     }
 

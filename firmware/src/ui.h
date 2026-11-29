@@ -32,3 +32,5 @@ void ui_printer_event(void);
 // ui_makerworld_event() brings that page up when a new comment lands.
 void ui_update_makerworld(const MakerWorldState* ms);
 void ui_makerworld_event(void);
+// Comment card: open it (when there is a comment) or close it. Right button.
+void ui_toggle_comments(void);

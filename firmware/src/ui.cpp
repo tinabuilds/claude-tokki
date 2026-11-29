@@ -846,8 +846,50 @@ static void render_combo(void);
 static void mw_render_mail(void);
 static void set_ring_geometry(bool combo);
 
+// Full-page card while the Wi-Fi setup hotspot is open: what to join, with what password.
+static lv_obj_t* wifi_card = nullptr;
+static lv_obj_t* wifi_card_ssid = nullptr;
+static lv_obj_t* wifi_card_pass = nullptr;
+
+static lv_obj_t* wifi_card_label(const char* txt, const lv_font_t* font, lv_color_t col, int y) {
+    lv_obj_t* l = lv_label_create(wifi_card);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, col, 0);
+    lv_label_set_text(l, txt);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, y);
+    return l;
+}
+
+static void render_wifi_card(const PrinterState* ps) {
+    if (!ps->wifi_setup) { if (wifi_card) lv_obj_add_flag(wifi_card, LV_OBJ_FLAG_HIDDEN); return; }
+    if (!wifi_card) {
+        wifi_card = lv_obj_create(printer_container);
+        lv_obj_remove_style_all(wifi_card);
+        lv_obj_set_size(wifi_card, LV_PCT(100), LV_PCT(100));
+        lv_obj_set_style_bg_color(wifi_card, COL_BG, 0);
+        lv_obj_set_style_bg_opa(wifi_card, LV_OPA_COVER, 0);
+        lv_obj_clear_flag(wifi_card, LV_OBJ_FLAG_SCROLLABLE);
+        int top = L.ring_cy - 150;
+        wifi_card_label("WI-FI SETUP", &font_styrene_16, COL_BAMBU, top);
+        wifi_card_label("Add a Wi-Fi network:\non your phone, join", &font_styrene_24, COL_TEXT, top + 40);
+        wifi_card_ssid = wifi_card_label("", &font_mono_32, COL_BAMBU, top + 116);
+        wifi_card_label("password", &font_styrene_16, COL_DIM, top + 172);
+        wifi_card_pass = wifi_card_label("", &font_mono_32, COL_TEXT, top + 196);
+        wifi_card_label("then pick your network on\nthe page that opens", &font_styrene_20, COL_DIM, top + 252);
+        lv_obj_t* lines[] = { lv_obj_get_child(wifi_card, 1), lv_obj_get_child(wifi_card, 5) };
+        for (lv_obj_t* l : lines) lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    lv_label_set_text(wifi_card_ssid, ps->ap_ssid);
+    lv_label_set_text(wifi_card_pass, ps->ap_pass);
+    lv_obj_align(wifi_card_ssid, LV_ALIGN_TOP_MID, 0, L.ring_cy - 34);
+    lv_obj_align(wifi_card_pass, LV_ALIGN_TOP_MID, 0, L.ring_cy + 46);
+    lv_obj_clear_flag(wifi_card, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(wifi_card);
+}
+
 static void render_printer_page(void) {
     if (!printer_container) return;
+    render_wifi_card(&pr_last);
     mw_render_mail();
     if (mw_enabled) { render_combo(); return; }
     set_ring_geometry(false);
@@ -870,10 +912,13 @@ static void render_printer_page(void) {
     } else if (ps->link == PRINTER_AUTH_FAILED) {
         lv_arc_set_value(arc_print, 0);
         lv_obj_set_style_arc_color(arc_print, COL_RED, LV_PART_INDICATOR);
-        printer_show_word("PRINTER", "Code rejected", "check access code");
+        printer_show_word("PRINTER", ps->cloud ? "Sign in again" : "Code rejected", ps->cloud ? "from the setup page" : "check access code");
     } else if (ps->link == PRINTER_NO_DATA) {
         lv_arc_set_value(arc_print, 0);
-        printer_show_word("PRINTER", "No data", "check serial number");
+        printer_show_word("PRINTER", "No data", ps->cloud ? "is the printer on?" : "check serial number");
+    } else if (ps->link == PRINTER_NO_PRINTER) {
+        lv_arc_set_value(arc_print, 0);
+        printer_show_word("PRINTER", "No printer", "none on this Bambu account");
     } else if (!ps->has_report) {
         lv_arc_set_value(arc_print, 0);
         printer_show_word("PRINTER", "Connecting", ps->link == PRINTER_WIFI ? "joining Wi-Fi" : "finding printer");
@@ -946,8 +991,18 @@ void ui_update_printer(const PrinterState* ps) {
     render_printer_page();
 }
 
+static void cm_render(void);
+static void cm_open(void);
+#ifdef BOARD_SIM
+static void cm_sim_hook(void);
+#endif
+
 void ui_update_makerworld(const MakerWorldState* ms) {
     mw_last = *ms;
+    cm_render();
+#ifdef BOARD_SIM
+    cm_sim_hook();
+#endif
     mw_enabled = ms->link != MW_OFF;
     render_printer_page();
     if (current_screen == SCREEN_PRINTER) ui_show_screen(SCREEN_PRINTER);   // re-apply title visibility
@@ -1250,8 +1305,9 @@ static void render_combo(void) {
         lv_obj_add_flag(lbl_cb_name, LV_OBJ_FLAG_HIDDEN);
         lv_color_t st_col = COL_TEXT;
         if (ps->link == PRINTER_UNCONFIGURED)     { snprintf(buf, sizeof(buf), "Printer not set up"); st_col = COL_DIM; }
-        else if (ps->link == PRINTER_AUTH_FAILED) { snprintf(buf, sizeof(buf), "Check access code"); st_col = COL_RED; }
-        else if (ps->link == PRINTER_NO_DATA)     { snprintf(buf, sizeof(buf), "Check serial number"); st_col = COL_RED; }
+        else if (ps->link == PRINTER_AUTH_FAILED) { snprintf(buf, sizeof(buf), ps->cloud ? "Sign in again" : "Check access code"); st_col = COL_RED; }
+        else if (ps->link == PRINTER_NO_DATA)     { snprintf(buf, sizeof(buf), ps->cloud ? "Printer off?" : "Check serial number"); st_col = COL_RED; }
+        else if (ps->link == PRINTER_NO_PRINTER)  { snprintf(buf, sizeof(buf), "No printer on account"); st_col = COL_RED; }
         else if (!ps->has_report)                 { snprintf(buf, sizeof(buf), "Connecting"); st_col = COL_DIM; }
         else if (failed)                          { snprintf(buf, sizeof(buf), "Check the printer"); st_col = COL_RED; }
         else if (finished)                        { snprintf(buf, sizeof(buf), "Ready to collect"); st_col = COL_BAMBU; }
@@ -1347,7 +1403,7 @@ static void render_combo(void) {
         lv_obj_align(lbl_pr_caption, LV_ALIGN_TOP_MID, 0, CB_CY - 52);
         lv_obj_set_style_text_font(lbl_pr_word, &font_tiempos_56, 0);
         lv_label_set_text(lbl_pr_word, ps->link == PRINTER_AUTH_FAILED ? "Code?" : ps->link == PRINTER_NO_DATA ? "No data"
-                                     : !ps->has_report ? "..." : "Idle");
+                                     : ps->link == PRINTER_NO_PRINTER ? "None" : !ps->has_report ? "..." : "Idle");
         lv_obj_align(lbl_pr_word, LV_ALIGN_TOP_MID, 0, CB_CY - 22);
     }
 
@@ -1448,6 +1504,225 @@ static void mw_render_mail(void) {
     } else {
         lv_obj_add_flag(mw_badge, LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+// ---- Comment card: tap the envelope. Newest comment needing an answer, plus
+// quick replies. A reply needs two taps on the same button within 4 s; nothing
+// is ever sent on its own.
+static lv_obj_t* cm_card = nullptr;
+static lv_obj_t* lbl_cm_head;
+static lv_obj_t* lbl_cm_who;
+static lv_obj_t* lbl_cm_model;
+static lv_obj_t* lbl_cm_text;
+static lv_obj_t* cm_btn[MW_REPLIES];
+static lv_obj_t* lbl_cm_btn[MW_REPLIES];
+static int cm_armed = -1;
+static uint32_t cm_armed_at = 0;
+static uint32_t cm_touched_at = 0;   // last tap on the card; it closes CM_CLOSE_MS after
+static lv_timer_t* cm_timer = nullptr;
+static const uint32_t CM_CLOSE_MS = 45000;
+static const uint32_t CM_CONFIRM_MS = 4000;
+
+static void cm_close(void) {
+    if (!cm_card) return;
+    lv_obj_add_flag(cm_card, LV_OBJ_FLAG_HIDDEN);
+    cm_armed = -1;
+    if (cm_timer) lv_timer_pause(cm_timer);
+}
+
+static void cm_render(void);
+
+static void cm_btn_cb(lv_event_t* e) {
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    cm_touched_at = lv_tick_get();
+    const MakerWorldState* ms = &mw_last;
+    if (ms->reply_state == MW_REPLY_SENDING && ms->reply_item == ms->comment.item_id) return;
+    if (cm_armed == i && lv_tick_elaps(cm_armed_at) < CM_CONFIRM_MS) {
+        cm_armed = -1;
+        mw_last.reply_state = MW_REPLY_SENDING;   // shown at once; the task confirms
+        mw_last.reply_item = ms->comment.item_id;
+        makerworld_send_reply(i);
+    } else {
+        cm_armed = i;
+        cm_armed_at = lv_tick_get();
+    }
+    cm_render();
+}
+
+static void cm_bg_cb(lv_event_t* e) { (void)e; cm_close(); }
+static void cm_timer_cb(lv_timer_t* t) {   // every second while the card is open
+    (void)t;
+    if (cm_armed >= 0 && lv_tick_elaps(cm_armed_at) >= CM_CONFIRM_MS) { cm_armed = -1; cm_render(); }
+    if (cm_armed < 0 && lv_tick_elaps(cm_touched_at) >= CM_CLOSE_MS) cm_close();
+}
+
+static lv_obj_t* cm_label(const lv_font_t* f, lv_color_t c, int y, int h) {
+    lv_obj_t* l = lv_label_create(cm_card);
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_obj_set_style_text_color(l, c, 0);
+    lv_obj_set_width(l, L.scr_w - 100);
+    if (h) { lv_obj_set_height(l, h); lv_label_set_long_mode(l, LV_LABEL_LONG_DOT); }
+    else lv_label_set_long_mode(l, LV_LABEL_LONG_DOT), lv_obj_set_height(l, lv_font_get_line_height(f));
+    lv_obj_set_pos(l, 50, y);
+    return l;
+}
+
+static void cm_build(void) {
+    cm_card = lv_obj_create(printer_container);
+    lv_obj_remove_style_all(cm_card);
+    lv_obj_set_size(cm_card, L.scr_w, L.scr_h);
+    lv_obj_set_style_bg_color(cm_card, COL_BG, 0);
+    lv_obj_set_style_bg_opa(cm_card, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(cm_card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(cm_card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(cm_card, cm_bg_cb, LV_EVENT_CLICKED, NULL);
+    int y = L.scr_h / 2 - 180;
+    lbl_cm_head  = cm_label(&font_styrene_16, COL_BAMBU, y, 0);
+    lv_obj_set_style_text_letter_space(lbl_cm_head, 2, 0);
+    lbl_cm_who   = cm_label(&font_styrene_20, COL_TEXT, y + 28, 0);
+    lbl_cm_model = cm_label(&font_styrene_16, COL_DIM, y + 56, 0);
+    lbl_cm_text  = cm_label(&font_styrene_20, COL_TEXT, y + 88, 4 * lv_font_get_line_height(&font_styrene_20));
+    int by = y + 88 + 4 * lv_font_get_line_height(&font_styrene_20) + 18;
+    for (int i = 0; i < MW_REPLIES; i++) {
+        lv_obj_t* b = lv_obj_create(cm_card);
+        lv_obj_remove_style_all(b);
+        lv_obj_set_size(b, L.scr_w - 100, 46);
+        lv_obj_set_pos(b, 50, by + i * 54);
+        lv_obj_set_style_radius(b, 23, 0);
+        lv_obj_set_style_border_width(b, 2, 0);
+        lv_obj_set_style_border_color(b, COL_BAMBU, 0);
+        lv_obj_set_style_bg_color(b, COL_BAMBU, 0);
+        lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(b, cm_btn_cb, LV_EVENT_CLICKED, (void*)(intptr_t)i);
+        lv_obj_t* l = lv_label_create(b);
+        lv_obj_set_style_text_font(l, &font_styrene_20, 0);
+        lv_obj_set_width(l, L.scr_w - 140);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+        lv_obj_set_height(l, lv_font_get_line_height(&font_styrene_20));
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_center(l);
+        cm_btn[i] = b;
+        lbl_cm_btn[i] = l;
+    }
+    cm_timer = lv_timer_create(cm_timer_cb, 1000, NULL);
+    lv_timer_pause(cm_timer);
+}
+
+// The fonts are ASCII only: fold common punctuation, drop the rest.
+// Returns false when nothing readable is left (e.g. a comment all in Chinese).
+static bool ascii_fold(const char* in, char* out, size_t n) {
+    size_t o = 0;
+    bool any = false;
+    const uint8_t* p = (const uint8_t*)in;
+    while (*p && o + 4 < n) {
+        if (*p < 0x80) { out[o++] = (char)*p; if (*p > ' ') any = true; p++; continue; }
+        uint32_t cp = 0;
+        int len = (*p & 0xE0) == 0xC0 ? 2 : (*p & 0xF0) == 0xE0 ? 3 : (*p & 0xF8) == 0xF0 ? 4 : 1;
+        cp = len == 2 ? *p & 0x1F : len == 3 ? *p & 0x0F : len == 4 ? *p & 0x07 : 0;
+        for (int i = 1; i < len && p[i]; i++) cp = (cp << 6) | (p[i] & 0x3F);
+        for (int i = 0; i < len && *p; i++) p++;
+        const char* rep = nullptr;
+        switch (cp) {
+            case 0x2018: case 0x2019: case 0x2032: rep = "'"; break;
+            case 0x201C: case 0x201D: case 0x2033: rep = "\""; break;
+            case 0x2013: case 0x2014: rep = "-"; break;
+            case 0x2026: rep = "..."; break;
+            case 0x00A0: rep = " "; break;
+            case 0x00B0: rep = " deg"; break;
+        }
+        if (rep) { while (*rep && o + 1 < n) out[o++] = *rep++; }
+        else if (o && out[o - 1] != ' ') out[o++] = ' ';   // emoji / other scripts: a gap, not a box
+    }
+    out[o] = 0;
+    return any;
+}
+
+static void format_age(int64_t created, char* out, size_t n) {
+    time_t now = time(nullptr);
+    if (now < 1700000000 || !created || now < created) { out[0] = 0; return; }
+    long m = (long)((now - created) / 60);
+    if (m < 60)            snprintf(out, n, "  -  %ldm ago", m);
+    else if (m < 48 * 60)  snprintf(out, n, "  -  %ldh ago", m / 60);
+    else                   snprintf(out, n, "  -  %ldd ago", m / 1440);
+}
+
+static void cm_render(void) {
+    if (!cm_card || lv_obj_has_flag(cm_card, LV_OBJ_FLAG_HIDDEN)) return;
+    const MakerWorldState* ms = &mw_last;
+    const MwComment* c = &ms->comment;
+    if (!c->valid) { cm_close(); return; }
+    bool this_one = ms->reply_item == c->item_id;
+    int rs = this_one ? ms->reply_state : MW_REPLY_NONE;
+    const char* head = rs == MW_REPLY_SENDING ? "SENDING..."
+                     : rs == MW_REPLY_SENT ? "REPLY SENT"
+                     : rs == MW_REPLY_FAILED ? "NOT SENT - TRY AGAIN LATER"
+                     : rs == MW_REPLY_LIMIT ? "NOT SENT - 3 AN HOUR MAX"
+                     : rs == MW_REPLY_NEEDS_POINTS ? "SIGN IN WITH POINTS MODE TO REPLY"
+                     : c->answered ? "LATEST COMMENT" : c->is_reply ? "NEW REPLY" : "NEW COMMENT";
+    lv_label_set_text(lbl_cm_head, head);
+    lv_obj_set_style_text_color(lbl_cm_head, rs == MW_REPLY_FAILED || rs == MW_REPLY_LIMIT || rs == MW_REPLY_NEEDS_POINTS ? COL_RED
+                                             : c->answered && rs == MW_REPLY_NONE ? COL_DIM : COL_BAMBU, 0);
+    char age[24], name[40], buf[96], text[sizeof(c->text) + 8];
+    format_age(c->created, age, sizeof(age));
+    if (!ascii_fold(c->author, name, sizeof(name))) strcpy(name, "Someone");
+    snprintf(buf, sizeof(buf), "%s%s", name, age);
+    lv_label_set_text(lbl_cm_who, buf);
+    char model[sizeof(c->model)];
+    ascii_fold(c->model, model, sizeof(model));
+    snprintf(buf, sizeof(buf), "on %s", model);
+    lv_label_set_text(lbl_cm_model, buf);
+    if (!ascii_fold(c->text, text, sizeof(text))) strcpy(text, "(written in a script this screen can't show - open MakerWorld to read it)");
+    lv_label_set_text(lbl_cm_text, text);
+    bool can_send = rs != MW_REPLY_SENDING && rs != MW_REPLY_SENT;
+    for (int i = 0; i < MW_REPLIES; i++) {
+        bool armed = cm_armed == i;
+        bool on = can_send && ms->replies[i][0];
+        if (!ms->replies[i][0]) lv_obj_add_flag(cm_btn[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_clear_flag(cm_btn[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_opa(cm_btn[i], armed ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_opa(cm_btn[i], on ? LV_OPA_COVER : LV_OPA_30, 0);
+        lv_obj_set_style_text_color(lbl_cm_btn[i], armed ? COL_BG : on ? COL_TEXT : COL_DIM, 0);
+        char rb[72];
+        ascii_fold(ms->replies[i], rb, sizeof(rb));
+        lv_label_set_text(lbl_cm_btn[i], armed ? "Tap again to send" : rb);
+        if (on) lv_obj_add_flag(cm_btn[i], LV_OBJ_FLAG_CLICKABLE); else lv_obj_clear_flag(cm_btn[i], LV_OBJ_FLAG_CLICKABLE);
+    }
+}
+
+void ui_toggle_comments(void) {
+    if (cm_card && !lv_obj_has_flag(cm_card, LV_OBJ_FLAG_HIDDEN)) cm_close();
+    else cm_open();
+}
+
+static void cm_open(void) {
+    if (!mw_last.comment.valid) return;
+    if (!cm_card) cm_build();
+    cm_armed = -1;
+    lv_obj_clear_flag(cm_card, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(cm_card);
+    cm_touched_at = lv_tick_get();
+    lv_timer_resume(cm_timer);
+    cm_render();
+}
+
+#ifdef BOARD_SIM
+// SIM_OPEN_COMMENT=1 opens the comment card at start (2 = with reply 1 armed)
+static void cm_sim_hook(void) {
+    static bool done = false;
+    if (done || !getenv("SIM_OPEN_COMMENT") || !mw_last.comment.valid || !printer_container) return;
+    done = true;
+    cm_open();
+    if (atoi(getenv("SIM_OPEN_COMMENT")) == 2) { cm_armed = 0; cm_armed_at = lv_tick_get(); cm_render(); }
+}
+#endif
+
+// Tap landed in the envelope's corner? The top-right quarter of the top bar
+// counts: the icon itself is smaller than a fingertip, and a stand may cover its edge.
+static bool cm_hit_mail(lv_point_t p) {
+    if (!mw_mail || lv_obj_has_flag(mw_mail, LV_OBJ_FLAG_HIDDEN) || !mw_last.comment.valid) return false;
+    lv_area_t a;
+    lv_obj_get_coords(mw_mail, &a);
+    return p.x >= a.x1 - 60 && p.y <= a.y2 + 50;
 }
 
 // ======== Public API ========
@@ -1707,7 +1982,13 @@ static void swipe_tap_cb(lv_event_t* e) {
     lv_indev_get_point(in, &p);
     if (lv_event_get_code(e) == LV_EVENT_PRESSED) { press_at = p; return; }
     int dx = p.x - press_at.x, dy = p.y - press_at.y;
-    if (abs(dx) < 20 && abs(dy) < 20) idle_sleep_now();
+    // Tap the envelope corner: comments. Tap the logo corner: screen off.
+    // Anywhere else does nothing, so a stray touch never blanks the screen.
+    if (abs(dx) < 20 && abs(dy) < 20) {
+        if (cm_card && !lv_obj_has_flag(cm_card, LV_OBJ_FLAG_HIDDEN)) return;
+        if (cm_hit_mail(p)) { cm_open(); return; }
+        if (p.x < L.scr_w / 4 && p.y < L.batt_y + 70) idle_sleep_now();
+    }
 }
 
 static void global_click_cb(lv_event_t* e) {

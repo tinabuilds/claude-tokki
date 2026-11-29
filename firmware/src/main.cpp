@@ -14,6 +14,7 @@
 #include "idle_cfg.h"
 #include "brightness.h"
 #include "printer.h"
+#include "wifi_net.h"
 
 #include "hal/board_caps.h"
 #include "hal/display_hal.h"
@@ -65,6 +66,22 @@ static void my_touch_cb(lv_indev_t* indev, lv_indev_data_t* data) {
     bool pressed;
     touch_hal_read(&x, &y, &pressed);
     const bool raw_pressed = pressed;
+    // Touch → screen coordinates, two steps (2.16 board, worked out from taps on hardware):
+    //  1. the touch panel sits a quarter turn from the display panel: physical = (ty, S-1-tx)
+    //  2. the flush callback rotates the picture by the IMU quadrant; undo that rotation
+    // Without this, taps land in the wrong place (the old firmware only had tap-anywhere).
+#ifdef BOARD_AMOLED_216
+    if (board_caps().has_rotation) {
+        const int S = (int)lv_display_get_horizontal_resolution(lv_display_get_default());
+        const uint16_t px = y, py = S - 1 - x;
+        switch (imu_hal_rotation_quadrant()) {
+            case 1:  x = py;         y = S - 1 - px; break;   // display: (x,y) -> (S-1-y, x)
+            case 2:  x = S - 1 - px; y = S - 1 - py; break;   // display: (x,y) -> (S-1-x, S-1-y)
+            case 3:  x = S - 1 - py; y = px;         break;   // display: (x,y) -> (y, S-1-x)
+            default: x = px;         y = py;         break;
+        }
+    }
+#endif
 
     if (IDLE_WAKE_ON_TOUCH) {
         static bool touch_was = false;
@@ -183,6 +200,9 @@ static void check_serial_cmd() {
             else if (strncmp(cmd_buf, "printer ", 8) == 0) {
                 if (!printer_config_cmd(cmd_buf + 8)) Serial.println("printer: bad config");
             }
+            else if (strncmp(cmd_buf, "wifi ", 5) == 0) {
+                if (!wifi_cmd(cmd_buf + 5)) Serial.println("wifi: bad command");
+            }
             else if (strncmp(cmd_buf, "mw ", 3) == 0) {
                 if (!makerworld_cmd(cmd_buf + 3)) Serial.println("mw: bad command");
             }
@@ -242,6 +262,7 @@ void setup() {
 #endif
     input_hal_init();
     task_log_init();
+    wifi_init();
     printer_init();
     makerworld_init();
 
@@ -333,8 +354,8 @@ void loop() {
     if (!idle_is_asleep()) display_hal_tick();
 
     // ---- Physical buttons ----
-    //   PRIMARY   → HID Space  (Claude Code voice-mode PTT)
-    //   SECONDARY → HID Shift+Tab  (mode toggle; only if the board has one)
+    //   PRIMARY   → HID Space  (Claude Code voice-mode PTT); printer-only: screen off
+    //   SECONDARY → HID Shift+Tab  (mode toggle; only if the board has one); printer-only: comment card
     //   PWR       → on splash: cycle animations; on usage: cycle brightness;
     //               hold ~3s + release: pairing mode
     // First press from sleep is consumed as a wake-only event by
@@ -348,7 +369,9 @@ void loop() {
         if (primary_now != primary_was) {
             if (primary_now) {
                 if (idle_consume_wake_press()) primary_wake_swallowed = true;
-#ifndef PRINTER_ONLY
+#ifdef PRINTER_ONLY
+                else                            idle_sleep_now();   // left button: screen off
+#else
                 else                            ble_keyboard_press(0x2C, 0);  // HID Space, no mods
 #endif
             } else {
@@ -367,7 +390,9 @@ void loop() {
             if (secondary_now != secondary_was) {
                 if (secondary_now) {
                     if (idle_consume_wake_press()) secondary_wake_swallowed = true;
-#ifndef PRINTER_ONLY
+#ifdef PRINTER_ONLY
+                    else                            ui_toggle_comments();   // right button: comment card
+#else
                     else                            ble_keyboard_press(0x2B, 0x02);  // HID Tab + LEFT_SHIFT
 #endif
                 } else {

@@ -4,14 +4,16 @@
 
 This branch turns the board into **Bambooboo**: a desk screen for your Bambu printer and your MakerWorld stats. No Bluetooth, no Mac daemon, no Claude usage page.
 
-**Set it up from your browser, no coding: https://tinabuilds.dev/bambooboo** (Chrome or Edge on a computer). One click installs the firmware, then you fill in Wi-Fi and printer details, and optionally sign in to MakerWorld with an emailed code.
+**Set it up from your browser, no coding: https://tinabuilds.dev/bambooboo** (Chrome or Edge on a computer). One click installs the firmware, then you add Wi-Fi, sign in to Bambu with an emailed code, and pick your printer.
 
 - **Printing**: a ring with percent, layer and file name inside, time left on top, AMS tray colours under it. When a print finishes or fails the ring flashes and it beeps; the result stays up for 15 minutes
-- **MakerWorld**: followers, points and boosts received in lime along the bottom. When the printer is idle the ring frames your points and your avatar and name sit on top. An envelope in the corner counts unread comments and replies, and chimes when a new one lands. Numbers count up when they change; 1000+ reads 5.2K
-- Two MakerWorld modes: **Points and comments** (the board keeps a Bambu sign-in token for 90 days) or **Public numbers** (keeps only your user ID; followers, likes, downloads). Sign-in uses Bambu's email code, so Google and Apple accounts work and no password is ever asked for
-- **Always on** while on USB: tap to fade to black, tap again to wake. The page drifts 3 px every 2 minutes against AMOLED burn-in
-- The printer is read over **LAN MQTT** (no cloud, no computer in between); MakerWorld numbers come from Bambu's app API every 5 minutes. Built and tested on a **Bambu Lab P2S**; other Bambu printers with the same local MQTT should work but are untested. 2.4 GHz Wi-Fi only
-- Board: **Waveshare ESP32-S3-Touch-AMOLED-2.16**. The 3D-printed [mini-P2S stand](https://makerworld.com/en/models/3439884-mini-p2s-live-print-status-screen-for-bambu-lab) it sits in is on MakerWorld
+- **Works on any Wi-Fi**: signed in, the board reads the printer through Bambu's cloud (`us.mqtt.bambulab.com`) and finds it on your account, so there's no IP or access code to type. Without an account it reads the printer directly over **LAN MQTT** (IP + access code + serial; same network only). Both are tested on a **Bambu Lab P2S**
+- **Up to 5 Wi-Fi networks**, strongest one in range wins. If none is in range for a minute, the board opens its own hotspot and shows its name and password: join it from a phone or laptop and pick the new network on the page that opens. 2.4 GHz only (on an iPhone hotspot, turn on Maximize Compatibility and keep the Personal Hotspot screen open while the board looks for it)
+- **MakerWorld**: downloads, prints, boosts received and points in lime along the bottom. When the printer is idle the ring frames your points and your avatar and name sit on top. Numbers count up when they change; 1000+ reads 5.2K
+- **Comments**: an envelope in the corner counts unread comments and replies and chimes when one lands. Tap it (or press the right button) for the newest comment on your models that you haven't answered, with three quick replies under it. Tap a reply, then tap it again within 4 seconds to post it under your name; nothing is ever posted on its own, and at most 3 an hour. Set your own three on the setup page (English letters only; the screen's font has no other scripts)
+- Two sign-in modes: **Full** (the board keeps a Bambu sign-in token for 90 days: cloud printer, points, comments, quick replies) or **Public numbers** (keeps only your user ID; downloads and prints, printer over LAN). Sign-in uses Bambu's email code, so Google and Apple accounts work and no password is ever asked for
+- **Buttons**: left = screen off, right = comment card, middle = brightness; any button wakes it. Tapping the Bambu logo also turns the screen off. The page drifts 3 px every 2 minutes against AMOLED burn-in
+- Board: **Waveshare ESP32-S3-Touch-AMOLED-2.16**. The 3D-printed [Bambooboo stand](https://makerworld.com/en/models/3485575) it sits in is on MakerWorld
 
 Build and flash yourself (PlatformIO) if you'd rather not use the web installer:
 
@@ -19,7 +21,17 @@ Build and flash yourself (PlatformIO) if you'd rather not use the web installer:
 pio run -d firmware -e waveshare_amoled_216_printer -t upload --upload-port /dev/cu.usbmodemXXXX
 ```
 
-Serial setup commands, if you skip the web page: `printer {"ssid":…,"pass":…,"ip":…,"sn":…,"code":…}`, then `mw {"email":…}` and `mw {"code":…,"points":true}`. The web page (`docs/flash/`) sends exactly these.
+Serial setup commands, if you skip the web page (one JSON object per line):
+
+| Command | Does |
+|---|---|
+| `wifi {"ssid":…,"pass":…}` | add a network (`{"forget":…}`, `{"list":true}`, `{"setup":true}` opens the hotspot) |
+| `mw {"email":…}` then `mw {"code":…,"points":true}` | sign in to Bambu |
+| `printer {"list":true}` then `printer {"mode":"cloud","sn":…}` | cloud printer from your account |
+| `printer {"mode":"lan","ip":…,"sn":…,"code":…}` | printer over LAN instead |
+| `mw {"replies":["…","…","…"]}` | the three quick replies |
+
+The web page (`docs/flash/`) sends exactly these.
 
 Bambu Lab is a trademark of its owner; this project is not affiliated with Bambu Lab.
 

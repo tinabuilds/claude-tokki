@@ -31,7 +31,7 @@
   .hint { color: var(--dim); font-size: 14px; margin: 4px 0 16px; }
   label { display: block; font-size: 14px; font-weight: 600; margin: 14px 0 6px; }
   label small { font-weight: 400; color: var(--dim); }
-  input[type=text], input[type=password], input[type=email] {
+  input[type=text], input[type=password], input[type=email], select {
     width: 100%; padding: 10px 12px; font: inherit; color: var(--text); background: var(--field);
     border: 1px solid var(--line); border-radius: 9px; }
   input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -74,7 +74,7 @@
       <li><b>The screen:</b> <a href="https://www.waveshare.com/esp32-s3-touch-amoled-2.16.htm" target="_blank" rel="noopener">Waveshare ESP32-S3-Touch-AMOLED-2.16</a>. It has to be exactly this board; the firmware won't run on others.</li>
       <li><b>A USB-C cable that carries data</b>, not a charge-only one. If no port shows up in step 1, try another cable.</li>
       <li><b>A computer with Chrome or Edge</b> (Mac or Windows). Plug the screen into the computer, not the printer; no drivers needed.</li>
-      <li><b>Your printer on the same 2.4 GHz Wi-Fi</b> as the screen. They talk over your home network; there's no cable between them. Tested on a P2S.</li>
+      <li><b>A 2.4 GHz Wi-Fi network.</b> Signed in to your Bambu account, the screen reads your printer through Bambu's cloud, so it works on any Wi-Fi: at home, at work, on a phone hotspot. Without an account it reads the printer directly, and then both have to be on the same network. Tested on a P2S.</li>
       <li>Optional: a case. The <a href="https://makerworld.com/en/models/3439884-mini-p2s-live-print-status-screen-for-bambu-lab" target="_blank" rel="noopener">mini P2S stand</a> is on MakerWorld.</li>
     </ul>
   </section>
@@ -106,29 +106,25 @@
   </div>
 
   <section>
-    <h2><span class="n">2</span>Connect your printer</h2>
-    <p class="hint">The screen reads your printer over your home Wi-Fi (2.4 GHz only). The printer's IP address, access code and serial number are all on the printer's own touchscreen, under its settings. When you click Save, Chrome asks for the port again: pick the same <b>USB JTAG/serial debug unit</b>.</p>
+    <h2><span class="n">2</span>Add Wi-Fi</h2>
+    <p class="hint">2.4 GHz networks only. The screen keeps up to 5 and joins whichever is in range, so add home, work, and your phone's hotspot if you like. When you click Add, Chrome asks for the port again: pick the same <b>USB JTAG/serial debug unit</b>.</p>
+    <p class="hint">Somewhere new later? You don't need this page: when the screen finds none of its networks for a minute, it opens its own hotspot and shows the name and password. Join it on your phone and pick the new network on the page that opens.</p>
     <div class="row">
       <div><label for="ssid">Wi-Fi name</label><input id="ssid" type="text" autocomplete="off"></div>
       <div><label for="pass">Wi-Fi password <small>stays on the screen, never sent anywhere</small></label><input id="pass" type="password" autocomplete="off"></div>
     </div>
-    <div class="row">
-      <div><label for="ip">Printer IP address <small>e.g. 192.168.1.40</small></label><input id="ip" type="text" autocomplete="off" inputmode="decimal"></div>
-      <div><label for="code">Access code <small>8 characters</small></label><input id="code" type="text" autocomplete="off"></div>
-    </div>
-    <label for="sn">Printer serial number <small>15 characters. Also in Bambu Handy (Settings → Firmware Version) or Bambu Studio (Device → Update)</small></label><input id="sn" type="text" autocomplete="off">
-    <button id="sendPrinter">Save to screen</button>
-    <div class="status" id="printerStatus"></div>
+    <button id="sendWifi">Add to screen</button>
+    <div class="status" id="wifiStatus"></div>
   </section>
 
   <section>
-    <h2><span class="n">3</span>Add MakerWorld <small style="font-weight:400;color:var(--dim)">optional: skip it for a printer-only screen</small></h2>
-    <p class="hint">Adds your MakerWorld stats to the screen: under the print ring while printing, front and centre with your avatar when the printer is idle. Sign in with the email on your Bambu account; Google and Apple sign-ins work too, since Bambu emails you a code. Your password is never asked for. If Chrome asks for the port, it's the same <b>USB JTAG/serial debug unit</b>; use the newest code if you've requested more than one.</p>
+    <h2><span class="n">3</span>Sign in to Bambu <small style="font-weight:400;color:var(--dim)">recommended</small></h2>
+    <p class="hint">Lets the screen find your printer through Bambu's cloud (no IP or access code to type, works on any Wi-Fi) and adds your MakerWorld stats: under the print ring while printing, front and centre with your avatar when the printer is idle. Sign in with the email on your Bambu account; Google and Apple sign-ins work too, since Bambu emails you a code. Your password is never asked for. If Chrome asks for the port, it's the same <b>USB JTAG/serial debug unit</b>; use the newest code if you've requested more than one.</p>
     <div class="choice">
       <label><input type="radio" name="mode" value="points" checked>
-        <div><b>Points and comments</b><span>Adds points, boosts received, and an envelope for new comments and replies. The screen keeps a sign-in token for 90 days, then asks you to sign in again.</span></div></label>
+        <div><b>Full: cloud printer, points and comments</b><span>Reads your printer through Bambu's cloud, and adds points, boosts received, and the newest comment on your models with quick replies. The screen keeps a sign-in token for 90 days, then asks you to sign in again.</span></div></label>
       <label><input type="radio" name="mode" value="public">
-        <div><b>Public numbers</b><span>Followers, likes and downloads. The screen keeps only your user ID.</span></div></label>
+        <div><b>Public numbers only</b><span>Downloads and prints. The screen keeps only your user ID, so the printer has to be read directly on your network (step 4, Local).</span></div></label>
     </div>
     <label for="email">Bambu account email</label><input id="email" type="email" autocomplete="email">
     <button id="sendEmail">Email me a code</button>
@@ -137,16 +133,54 @@
       <button id="sendCode">Sign in</button>
     </div>
     <div class="status" id="mwStatus"></div>
-    <button class="ghost" id="signOut">Remove MakerWorld from the screen</button>
+    <button class="ghost" id="signOut">Remove my Bambu account from the screen</button>
+  </section>
+
+  <section>
+    <h2><span class="n">4</span>Pick your printer</h2>
+    <div class="choice">
+      <label><input type="radio" name="link" value="cloud" checked>
+        <div><b>Through Bambu's cloud</b><span>Works on any Wi-Fi. Needs the Full sign-in in step 3.</span></div></label>
+      <label><input type="radio" name="link" value="lan">
+        <div><b>Local network</b><span>Straight from the printer, no account. The screen and printer must share a Wi-Fi.</span></div></label>
+    </div>
+    <div id="cloudStep">
+      <button id="findPrinters">Find my printers</button>
+      <div id="pickStep" hidden>
+        <label for="printerPick">Printer</label><select id="printerPick"></select>
+        <button id="sendCloud">Use this printer</button>
+      </div>
+    </div>
+    <div id="lanStep" hidden>
+      <p class="hint">The printer's IP address, access code and serial number are all on the printer's own touchscreen, under its settings.</p>
+      <div class="row">
+        <div><label for="ip">Printer IP address <small>e.g. 192.168.1.40</small></label><input id="ip" type="text" autocomplete="off" inputmode="decimal"></div>
+        <div><label for="code">Access code <small>8 characters</small></label><input id="code" type="text" autocomplete="off"></div>
+      </div>
+      <label for="sn">Printer serial number <small>15 characters. Also in Bambu Handy (Settings → Firmware Version) or Bambu Studio (Device → Update)</small></label><input id="sn" type="text" autocomplete="off">
+      <button id="sendPrinter">Save to screen</button>
+    </div>
+    <div class="status" id="printerStatus"></div>
+  </section>
+
+  <section>
+    <h2><span class="n">5</span>Quick replies <small style="font-weight:400;color:var(--dim)">optional</small></h2>
+    <p class="hint">Tap the envelope on the screen to read the newest comment on your models. Three buttons below it post a reply under that comment, as you: one tap picks a reply, a second tap sends it. Nothing is ever sent on its own, and the screen sends at most 3 an hour. Write them in English letters; the screen's font has no other scripts. Leave a box empty to keep its default.</p>
+    <label for="r0">Reply 1</label><input id="r0" type="text" maxlength="60" placeholder="Thank you so much!">
+    <label for="r1">Reply 2</label><input id="r1" type="text" maxlength="60" placeholder="Thanks! I'll look into it.">
+    <label for="r2">Reply 3</label><input id="r2" type="text" maxlength="60" placeholder="Glad you like it!">
+    <button id="sendReplies">Save to screen</button>
+    <div class="status" id="repliesStatus"></div>
   </section>
 
   <section>
     <h2>Privacy</h2>
     <ul class="need">
       <li><b>Nothing you enter reaches me.</b> This page has no server and no form submission. What you type goes from your browser straight to your screen over the USB cable.</li>
-      <li><b>Your screen talks to only two places:</b> your printer, on your home network, and Bambu Lab's own servers (api.bambulab.com and its image server) for your MakerWorld numbers and avatar. Nothing goes to me or anyone else.</li>
+      <li><b>Your screen talks to only Bambu Lab:</b> its servers (api.bambulab.com, us.mqtt.bambulab.com and its image server) for your printer status, MakerWorld numbers, comments and avatar, or your printer itself on your network in Local mode, plus a public time server (pool.ntp.org) for "2h ago". Nothing goes to me or anyone else.</li>
+      <li><b>It only posts when you tap twice.</b> Quick replies go out under your name only after you pick one and tap it again; the screen never replies, likes or posts by itself.</li>
       <li><b>Your Bambu password is never asked for.</b> MakerWorld sign-in uses the code Bambu emails you.</li>
-      <li><b>Stored on the screen itself:</b> your Wi-Fi name and password and the printer's IP, serial number and access code; in Points mode a Bambu sign-in token that expires after 90 days, in Public mode only your MakerWorld user ID. Like most DIY gadgets it isn't encrypted, so before you give the screen away, press "Remove MakerWorld from the screen" and reinstall with "Erase device" ticked.</li>
+      <li><b>Stored on the screen itself:</b> up to 5 Wi-Fi names and passwords, your quick replies, and in Local mode the printer's IP, serial number and access code; with the Full sign-in a Bambu sign-in token that expires after 90 days, in Public mode only your MakerWorld user ID. Like most DIY gadgets it isn't encrypted, so before you give the screen away, press "Remove my Bambu account from the screen" and reinstall with "Erase device" ticked.</li>
       <li><b>Loading this page:</b> the installer code comes from unpkg.com and the site runs on Cloudflare, so they see an ordinary web request (such as your IP address). I add no cookies or trackers.</li>
       <li>Unofficial project, not affiliated with Bambu Lab. It reads the same app API Bambu's own apps use, so it may stop working if Bambu changes it.</li>
     </ul>
@@ -242,19 +276,86 @@
     finally { btn.disabled = false; }
   }
 
+  $("sendWifi").onclick = () => guarded("wifiStatus", $("sendWifi"), async () => {
+    const ssid = $("ssid").value.trim();
+    if (!ssid) return setStatus("wifiStatus", "Enter the Wi-Fi name (the password can be empty for open networks).", "bad");
+    setStatus("wifiStatus", "Saving, then joining " + ssid + "…");
+    const reply = await_reply("wifiStatus", {
+      ["wifi: connected to \"" + ssid + "\""]: ["On Wi-Fi. Next: sign in (step 3).", "ok"],
+      "wifi: bad command": ["The screen didn't accept that. Is it the Bambooboo firmware from step 1?", "bad"],
+    }, 45000, "Saved, but the screen hasn't joined it yet. Check the name and password (2.4 GHz only). It keeps trying, and opens its setup hotspot after a minute.");
+    await send("wifi", { ssid, pass: $("pass").value });
+    if (await reply === "ok") $("pass").value = "";
+  });
+
+  document.querySelectorAll("input[name=link]").forEach((r) => r.onchange = () => {
+    const lan = document.querySelector("input[name=link]:checked").value === "lan";
+    $("lanStep").hidden = !lan;
+    $("cloudStep").hidden = lan;
+  });
+
+  $("findPrinters").onclick = () => guarded("printerStatus", $("findPrinters"), async () => {
+    setStatus("printerStatus", "Asking Bambu for your printers…");
+    const found = [];
+    const collect = (line) => {
+      const m = line.match(/^printer: cloud printer (\S+) ([01]) (.*?) \| (.*)$/);
+      if (m) found.push({ sn: m[1], online: m[2] === "1", model: m[3], name: m[4] });
+    };
+    listeners.push(collect);
+    const reply = await_reply("printerStatus", {
+      "printer: cloud list done": ["", "ok"],
+      "printer: cloud needs": ["Sign in with the Full option in step 3 first.", "bad"],
+      "printer: cloud printer list failed": ["Bambu didn't answer. Is the screen on Wi-Fi? Try again in a minute.", "bad"],
+    }, 30000);
+    await send("printer", { list: true });
+    const kind = await reply;
+    listeners = listeners.filter((f) => f !== collect);
+    if (kind !== "ok") return;
+    if (!found.length) return setStatus("printerStatus", "No printer on this Bambu account. Add it in Bambu Handy first.", "bad");
+    $("printerPick").innerHTML = "";
+    for (const p of found) {
+      const o = document.createElement("option");
+      o.value = p.sn;
+      o.textContent = (p.name || p.model) + " (" + p.model + (p.online ? "" : ", offline") + ")";
+      $("printerPick").appendChild(o);
+    }
+    $("pickStep").hidden = false;
+    setStatus("printerStatus", found.length === 1 ? "Found it. Click Use this printer." : "Found " + found.length + ". Pick one.", "ok");
+  });
+
+  const printerOutcomes = {
+    "printer: connected but no data - check": ["The printer accepted the access code but sends nothing: the serial number is probably wrong. Check it and save again.", "bad"],
+    "printer: connected but no data - is": ["Connected to Bambu's cloud, but the printer sends nothing. Is it switched on?", "bad"],
+    "printer: receiving status": ["Connected. The screen now shows your printer.", "ok"],
+    "printer: mqtt connect failed rc=4": ["Rejected: check the access code (Local) or sign in again (cloud).", "bad"],
+    "printer: mqtt connect failed rc=5": ["Rejected: check the access code (Local) or sign in again (cloud).", "bad"],
+    "printer: bad config": ["The screen didn't accept the settings. Try again.", "bad"],
+  };
+
+  $("sendCloud").onclick = () => guarded("printerStatus", $("sendCloud"), async () => {
+    setStatus("printerStatus", "Saving, then connecting through Bambu's cloud…");
+    const reply = await_reply("printerStatus", printerOutcomes, 90000, "Saved. The screen is still connecting: look at it.");
+    await send("printer", { mode: "cloud", sn: $("printerPick").value });
+    await reply;
+  });
+
   $("sendPrinter").onclick = () => guarded("printerStatus", $("sendPrinter"), async () => {
     const v = (id) => $(id).value.trim();
-    const cfg = { ssid: v("ssid"), pass: $("pass").value, ip: v("ip"), sn: v("sn").toUpperCase(), code: v("code") };
-    if (!cfg.ssid || !cfg.ip || !cfg.sn || !cfg.code) return setStatus("printerStatus", "Fill in every field (the Wi-Fi password can be empty for open networks).", "bad");
+    const cfg = { mode: "lan", ip: v("ip"), sn: v("sn").toUpperCase(), code: v("code") };
+    if (!cfg.ip || !cfg.sn || !cfg.code) return setStatus("printerStatus", "Fill in every field.", "bad");
     setStatus("printerStatus", "Saving, then connecting to the printer…");
-    const reply = await_reply("printerStatus", {
-      "printer: connected but no data": ["The printer accepted the access code but sends nothing: the serial number is probably wrong. Check it and save again.", "bad"],
-      "printer: receiving status": ["Connected. The screen now shows your printer.", "ok"],
-      "printer: mqtt connect failed rc=4": ["The printer rejected the access code. Check it on the printer's screen.", "bad"],
-      "printer: mqtt connect failed rc=5": ["The printer rejected the access code. Check it on the printer's screen.", "bad"],
-      "printer: bad config": ["The screen didn't accept the settings. Try again.", "bad"],
-    }, 90000, "Saved. The screen is still connecting: look at it. If it still says Connecting after a minute, check the Wi-Fi name and password (2.4 GHz only) and the printer's IP address.");
+    const reply = await_reply("printerStatus", printerOutcomes, 90000, "Saved. The screen is still connecting: look at it. If it still says Connecting after a minute, check the printer's IP address, and that the screen is on the printer's Wi-Fi.");
     await send("printer", cfg);
+    await reply;
+  });
+
+  $("sendReplies").onclick = () => guarded("repliesStatus", $("sendReplies"), async () => {
+    const replies = ["r0", "r1", "r2"].map((id) => $(id).value.trim());
+    const reply = await_reply("repliesStatus", {
+      "mw: quick replies saved": ["Saved.", "ok"],
+      "mw: replies must be": ["The screen didn't accept that. Try again.", "bad"],
+    }, 15000);
+    await send("mw", { replies });
     await reply;
   });
 
@@ -277,8 +378,8 @@
     const points = document.querySelector("input[name=mode]:checked").value === "points";
     setStatus("mwStatus", "Signing in…");
     const reply = await_reply("mwStatus", {
-      "mw: signed in (points": ["Signed in with points and comments. Your stats appear on the screen within a few seconds.", "ok"],
-      "mw: signed in (public": ["Signed in with public numbers only (followers, likes, downloads). For points, pick Points and comments and sign in again.", "ok"],
+      "mw: signed in (points": ["Signed in. Your stats appear on the screen within a few seconds. Next: step 4, Find my printers.", "ok"],
+      "mw: signed in (public": ["Signed in with public numbers only. For the cloud printer and comments, pick Full and sign in again.", "ok"],
       "mw: sign-in failed": ["That code didn't work. Codes expire after a few minutes; request a new one.", "bad"],
       "mw: signed in but": ["Signed in, but MakerWorld didn't answer. Try again in a minute.", "bad"],
       "mw: send the email first": ["Request a code first.", "bad"],

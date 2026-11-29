@@ -1,6 +1,7 @@
 // Sim stand-in for printer.cpp: no Wi-Fi/MQTT. SIM_PRINTER=<file> loads one
 // captured {"print":{...}} report through the real parser; unset = unconfigured.
-// SIM_PRINTER_LINK=<n> forces a printer_link_t (e.g. 4 = auth failed).
+// SIM_PRINTER_LINK=<n> forces a printer_link_t (e.g. 4 = auth failed). SIM_PRINTER_CLOUD=1 marks it cloud.
+// SIM_WIFI_SETUP=<hotspot name> shows the Wi-Fi setup card.
 #include "printer.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +30,13 @@ void printer_init(void) {
     }
     const char* link = getenv("SIM_PRINTER_LINK");
     if (link) st.link = (printer_link_t)atoi(link);
+    if (getenv("SIM_PRINTER_CLOUD")) st.cloud = true;
+    const char* ap = getenv("SIM_WIFI_SETUP");   // hotspot name; shows the phone setup card
+    if (ap) {
+        st.wifi_setup = true;
+        strncpy(st.ap_ssid, ap, sizeof(st.ap_ssid) - 1);
+        strcpy(st.ap_pass, "48203917");
+    }
 }
 
 bool printer_get(PrinterState* out) {

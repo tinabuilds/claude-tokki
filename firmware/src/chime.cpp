@@ -12,10 +12,14 @@ static I2SClass      i2s;
 static ChimeConfig   cfg;
 static bool          ready   = false;
 static volatile bool playing = false;
+static SemaphoreHandle_t speaker = nullptr;
+static es8311_handle_t  codec   = nullptr;
+static int               codec_vol = -1;
 
 static bool es8311_setup(void) {
     es8311_handle_t es = es8311_create(0, cfg.es8311_addr);   // I2C port 0 (shared Wire bus)
     if (!es) return false;
+    codec = es;
     // mclk_inverted, sclk_inverted, mclk_from_mclk_pin, mclk_frequency, sample_frequency
     const es8311_clock_config_t clk = {
         false, false, true, cfg.sample_rate * 256, cfg.sample_rate
@@ -24,21 +28,26 @@ static bool es8311_setup(void) {
     es8311_sample_frequency_config(es, clk.mclk_frequency, clk.sample_frequency);
     es8311_microphone_config(es, false);
     es8311_voice_volume_set(es, cfg.volume, NULL);
+    codec_vol = cfg.volume;
     return true;
 }
 
 static void chime_task(void* arg) {
+    chime_lock();
+    chime_volume(cfg.volume);
     if (cfg.amp_enable) cfg.amp_enable(true);
     delay(8);                                  // let the amp settle (avoids turn-on pop)
     i2s.write((uint8_t*)bell_pcm, bell_pcm_len);
     delay(20);
     if (cfg.amp_enable) cfg.amp_enable(false);
+    chime_unlock();
     playing = false;
     vTaskDelete(nullptr);
 }
 
 bool chime_init(const ChimeConfig& c) {
     cfg = c;
+    speaker = xSemaphoreCreateMutex();
     if (cfg.amp_enable) cfg.amp_enable(false);   // amp off until we play
 
     i2s.setPins(cfg.bclk, cfg.ws, cfg.dout, cfg.din, cfg.mclk);
@@ -64,3 +73,13 @@ void chime_play(void) {
 }
 
 void chime_tick(void) {}   // playback runs in chime_task; nothing to poll
+
+I2SClass* chime_i2s(void) { return ready ? &i2s : nullptr; }
+void chime_amp(bool on)   { if (cfg.amp_enable) cfg.amp_enable(on); }
+void chime_volume(uint8_t v) {
+    if (!codec || v == codec_vol) return;
+    es8311_voice_volume_set(codec, v, NULL);
+    codec_vol = v;
+}
+void chime_lock(void)     { if (speaker) xSemaphoreTake(speaker, portMAX_DELAY); }
+void chime_unlock(void)   { if (speaker) xSemaphoreGive(speaker); }

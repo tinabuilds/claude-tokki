@@ -12,6 +12,9 @@
 #include "idle.h"
 #include "idle_cfg.h"
 #include "brightness.h"
+#include "wifi.h"
+#include "tokki.h"
+#include "voice.h"
 
 #include "hal/board_caps.h"
 #include "hal/display_hal.h"
@@ -20,6 +23,15 @@
 #include "hal/power_hal.h"
 #include "hal/imu_hal.h"
 #include "hal/sound_hal.h"
+
+// Which input is the Y key and which the N key (from the screen side: Y left,
+// N right). Boards can override in their board.h.
+#ifndef KEY_YES_BTN
+#define KEY_YES_BTN INPUT_BTN_PRIMARY
+#endif
+#ifndef KEY_NO_BTN
+#define KEY_NO_BTN  INPUT_BTN_SECONDARY
+#endif
 
 static UsageData usage = {};
 
@@ -128,8 +140,48 @@ static bool parse_json(const char* json, UsageData* out) {
     return true;
 }
 
+// Tokki extras (tokki.h): handled here, never touch the usage numbers.
+// Returns false when the payload is a plain usage update.
+static bool handle_extra(const char* json, bool* ok) {
+    if (!strstr(json, "\"k\":")) return false;
+    *ok = false;
+    JsonDocument doc;
+    if (deserializeJson(doc, json)) return true;
+    const char* k = doc["k"] | "";
+    if (!strcmp(k, "p")) {
+        PermCard c = {};
+        strlcpy(c.id, doc["id"] | "", sizeof(c.id));
+        strlcpy(c.tool, doc["t"] | "", sizeof(c.tool));
+        strlcpy(c.detail, doc["d"] | "", sizeof(c.detail));
+        strlcpy(c.where, doc["w"] | "", sizeof(c.where));
+        c.confined = doc["cf"].as<bool>();
+        if (!c.id[0]) return true;
+        Serial.printf("perm card %s: %s\n", c.id, c.tool);
+        idle_note_activity();
+        ui_show_perm(&c);
+        if (doc["b"].as<bool>()) sound_hal_play_reset();
+    } else if (!strcmp(k, "pc")) {
+        ui_hide_perm(doc["id"] | "");
+    } else if (!strcmp(k, "ss")) {
+        SessionList list = {};
+        for (JsonArray r : doc["r"].as<JsonArray>()) {
+            if (list.count >= SESSION_ROWS) break;
+            SessionRow& row = list.rows[list.count++];
+            strlcpy(row.name, r[0] | "", sizeof(row.name));
+            row.state = r[1] | 0;
+            row.tokens_k = r[2] | 0;
+            row.max_k = r[3] | 200;
+        }
+        ui_update_sessions(&list);
+    } else {
+        return true;
+    }
+    *ok = true;
+    return true;
+}
+
 // ---- Serial command buffer ----
-#define CMD_BUF_SIZE 64
+#define CMD_BUF_SIZE 512   // fits "wifi {json}" config lines
 static char cmd_buf[CMD_BUF_SIZE];
 static int cmd_pos = 0;
 
@@ -153,7 +205,15 @@ static void send_screenshot() {
     lv_draw_buf_t draw_buf;
     lv_draw_buf_init(&draw_buf, w, h, LV_COLOR_FORMAT_RGB565, row_bytes, sbuf, buf_size);
 
-    lv_result_t res = lv_snapshot_take_to_draw_buf(lv_screen_active(), LV_COLOR_FORMAT_RGB565, &draw_buf);
+    // Cards and the voice overlay live on the top layer, full-screen and opaque:
+    // capture the visible one instead of the page underneath.
+    lv_obj_t* target = lv_screen_active();
+    lv_obj_t* top = lv_layer_top();
+    for (uint32_t i = 0; i < lv_obj_get_child_count(top); i++) {
+        lv_obj_t* c = lv_obj_get_child(top, i);
+        if (!lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) target = c;
+    }
+    lv_result_t res = lv_snapshot_take_to_draw_buf(target, LV_COLOR_FORMAT_RGB565, &draw_buf);
     if (res != LV_RESULT_OK) {
         heap_caps_free(sbuf);
         Serial.println("SCREENSHOT_ERR");
@@ -178,6 +238,25 @@ static void check_serial_cmd() {
             cmd_buf[cmd_pos] = '\0';
             if (strcmp(cmd_buf, "screenshot") == 0) send_screenshot();
             else if (strcmp(cmd_buf, "buzz") == 0)  sound_hal_play_reset();
+            else if (strcmp(cmd_buf, "mictest") == 0) voice_mictest();
+#ifndef BOARD_SIM
+            else if (strcmp(cmd_buf, "heap") == 0)
+                Serial.printf("heap: internal free %u largest %u | psram free %u\n",
+                              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+#endif
+            else if (strncmp(cmd_buf, "wifi ", 5) == 0) {
+                if (!wifi_config_cmd(cmd_buf + 5)) Serial.println("wifi: bad config");
+            }
+            else if (strncmp(cmd_buf, "page ", 5) == 0)      // test: page 0 Clawd / 1 usage / 2 sessions
+                ui_show_screen((screen_t)atoi(cmd_buf + 5));
+            else if (strcmp(cmd_buf, "wifi") == 0)
+                Serial.printf("wifi: %s\n", wifi_connected() ? "connected" : "not connected");
+            else if (strncmp(cmd_buf, "inject ", 7) == 0) {   // test: feed a payload as if over BLE
+                bool ok;
+                if (!handle_extra(cmd_buf + 7, &ok)) Serial.println("inject: only k-payloads");
+            }
             cmd_pos = 0;
         } else if (cmd_pos < CMD_BUF_SIZE - 1) {
             cmd_buf[cmd_pos++] = c;
@@ -205,8 +284,11 @@ void setup() {
 
     power_hal_init();
     imu_hal_init();
-    sound_hal_init();
+    // Touch before sound: attachInterrupt registers its ISR through the tiny
+    // ipc1 task, and once the speaker's I2S interrupts are running one can land
+    // on that stack and overflow it (boot loop, "Stack canary watchpoint (ipc1)").
     touch_hal_init();
+    sound_hal_init();
 
     // ---- LVGL ----
     const int W = board_caps().width;
@@ -231,13 +313,17 @@ void setup() {
 
     ble_init();
     input_hal_init();
+    wifi_init();
+    voice_init();
 
     ui_init();
     ui_update_ble_status(ble_get_state(), ble_get_device_name(), ble_get_mac_address());
     ui_update_battery(power_hal_battery_pct(), power_hal_is_charging(), power_hal_is_vbus_in());
-    ui_show_screen(SCREEN_SPLASH);
+    ui_show_screen(SCREEN_USAGE);   // usage is home
 #ifdef BOARD_SIM
     if (getenv("SIM_START_USAGE")) ui_show_screen(SCREEN_USAGE);   // headless shots of the usage view
+    if (getenv("SIM_START_SESSIONS")) ui_show_screen(SCREEN_SESSIONS);
+    if (getenv("SIM_VOICE")) ui_voice_state((voice_view_t)atoi(getenv("SIM_VOICE")));   // 1-3
 #endif
 
     Serial.printf("Dashboard ready (%s, %dx%d), waiting for data on BLE...\n",
@@ -308,52 +394,41 @@ void loop() {
     if (!idle_is_asleep()) display_hal_tick();
 
     // ---- Physical buttons ----
-    //   PRIMARY   → HID Space  (Claude Code voice-mode PTT)
-    //   SECONDARY → HID Shift+Tab  (mode toggle; only if the board has one)
-    //   PWR       → on splash: cycle animations; on usage: cycle brightness;
-    //               hold ~3s + release: pairing mode
-    // First press from sleep is consumed as a wake-only event by
-    // idle_consume_wake_press(); the normal action fires from the second
-    // press. Activity bookkeeping happens inside idle_consume_wake_press
-    // so no separate idle_note_activity() call is needed here.
+    // Looking at the screen, the stand's key caps read Y / mic / N, left to right:
+    //   YES key  → allow the permission card on screen
+    //   PWR      → tap: Hi Claude talk / stop (hold ~3s + release: pairing mode)
+    //   NO key   → deny the card, or dismiss a "Claude is waiting" card
+    // With no card up the side keys only wake the screen. Which GPIO sits where
+    // was checked on the board (serial log "key: ..."), see board.h.
     {
-        static bool primary_was = false;
-        static bool primary_wake_swallowed = false;
-        bool primary_now = input_hal_is_held(INPUT_BTN_PRIMARY);
-        if (primary_now != primary_was) {
-            if (primary_now) {
-                if (idle_consume_wake_press()) primary_wake_swallowed = true;
-                else                            ble_keyboard_press(0x2C, 0);  // HID Space, no mods
+        struct Key { InputButton btn; bool yes; bool was; uint32_t edge_ms; };
+        static Key keys[2] = { { KEY_YES_BTN, true, false, 0 }, { KEY_NO_BTN, false, false, 0 } };
+        for (Key& k : keys) {
+            if (k.btn == INPUT_BTN_SECONDARY && board_caps().button_count < 2) continue;
+            bool now = input_hal_is_held(k.btn);
+            if (now == k.was || millis() - k.edge_ms < 60) continue;   // 60 ms debounce
+            k.was = now;
+            k.edge_ms = millis();
+            if (!now) continue;                        // act on the press edge
+            Serial.printf("key: %s (input %d)\n", k.yes ? "YES" : "NO", (int)k.btn);
+            const char* id = ui_perm_id();
+            if (id) {
+                idle_note_activity();
+                if (k.yes && ui_perm_confined()) continue;   // that session ignores hook grants
+                ble_send_answer(id, k.yes);
+                ui_perm_answered(k.yes);
+            } else if (ui_alert_active()) {
+                idle_note_activity();
+                ui_hide_alert();
             } else {
-                if (primary_wake_swallowed) primary_wake_swallowed = false;
-                else                        ble_keyboard_release();
-            }
-            primary_was = primary_now;
-        }
-
-        if (board_caps().button_count >= 2) {
-            static bool secondary_was = false;
-            static bool secondary_wake_swallowed = false;
-            bool secondary_now = input_hal_is_held(INPUT_BTN_SECONDARY);
-            if (secondary_now != secondary_was) {
-                if (secondary_now) {
-                    if (idle_consume_wake_press()) secondary_wake_swallowed = true;
-                    else                            ble_keyboard_press(0x2B, 0x02);  // HID Tab + LEFT_SHIFT
-                } else {
-                    if (secondary_wake_swallowed) secondary_wake_swallowed = false;
-                    else                          ble_keyboard_release();
-                }
-                secondary_was = secondary_now;
+                (void)idle_consume_wake_press();       // wake only
             }
         }
 
         if (power_hal_pwr_pressed()) {
-            if (!idle_consume_wake_press()) {
-                // On splash: cycle animations. On the usage view: cycle
-                // screen brightness (single non-splash view, no more screens).
-                if (ui_get_current_screen() == SCREEN_SPLASH) splash_next();
-                else                                          brightness_cycle();
-            }
+            Serial.println("key: PWR");
+            idle_note_activity();
+            if (!voice_toggle()) ui_voice_hint();
         }
 
         pair_tick();
@@ -381,8 +456,22 @@ void loop() {
 
     check_serial_cmd();
 
+    // Hi Claude: mirror the Mac's conversation state; keep the panel awake through it.
+    {
+        voice_view_t vv;
+        if (voice_poll(&vv)) ui_voice_state(vv);
+        if (vv != VOICE_HIDDEN) idle_note_activity();
+    }
+
+    // A permission card keeps the panel lit while it waits for a key.
+    if (ui_perm_id()) idle_note_activity();
+
     if (ble_has_data()) {
-        if (parse_json(ble_get_data(), &usage)) {
+        const char* raw = ble_get_data();
+        bool extra_ok;
+        if (handle_extra(raw, &extra_ok)) {
+            if (extra_ok) ble_send_ack(); else ble_send_nack();
+        } else if (parse_json(raw, &usage)) {
             int g_before = usage_rate_group();
             bool session_reset = usage_rate_sample(usage.session_pct);
             int g_after = usage_rate_group();

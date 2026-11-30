@@ -232,6 +232,11 @@ static lv_obj_t* lbl_ring_pct;
 static lv_obj_t* lbl_ring_pct_sym;
 static lv_obj_t* lbl_ring_reset;
 static lv_obj_t* lbl_ring_week;
+// Pace marks: a short tick on each ring at the share of the window gone by
+static lv_obj_t* arc_session_pace;
+static lv_obj_t* arc_weekly_pace;
+// Sessions page
+static lv_obj_t* sessions_container = nullptr;
 static lv_obj_t* lbl_anim;      // status line: connection state + whimsical idle
 
 // ---- Battery indicator (shared, on top) ----
@@ -330,6 +335,8 @@ static void format_reset_time(int mins, char* buf, size_t len) {
 
 // Forward decls — callbacks defined near ui_show_screen below
 static void global_click_cb(lv_event_t* e);
+static void gesture_cb(lv_event_t* e);
+static void pulse_cb(void* obj, int32_t v);
 
 static lv_obj_t* make_panel(lv_obj_t* parent, int x, int y, int w, int h) {
     lv_obj_t* panel = lv_obj_create(parent);
@@ -456,6 +463,35 @@ static lv_obj_t* make_ring_arc(lv_obj_t* parent, int d, int w) {
     return arc;
 }
 
+// Pace mark: a 3-degree arc segment, wider than its ring so it pokes out both
+// sides. Positioned by set_pace_tick().
+static lv_obj_t* make_pace_tick(lv_obj_t* parent, int d, int w) {
+    lv_obj_t* t = make_ring_arc(parent, d, w);
+    lv_obj_set_style_arc_opa(t, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(t, false, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(t, COL_TEXT, LV_PART_INDICATOR);
+    lv_obj_add_flag(t, LV_OBJ_FLAG_HIDDEN);
+    return t;
+}
+
+// frac < 0 hides the mark (no reset time known)
+static void set_pace_tick(lv_obj_t* t, float frac) {
+    if (frac < 0) { lv_obj_add_flag(t, LV_OBJ_FLAG_HIDDEN); return; }
+    if (frac > 1) frac = 1;
+    int a = (int)(frac * 270.0f + 0.5f);
+    int a0 = a - 2 < 0 ? 0 : a - 2;
+    int a1 = a0 + 3 > 270 ? 270 : a0 + 3;
+    lv_arc_set_angles(t, a0, a1);
+    lv_obj_clear_flag(t, LV_OBJ_FLAG_HIDDEN);
+}
+
+// Ring colour: red near the limit, orange when usage runs ahead of the clock
+static lv_color_t pace_color(float pct, float elapsed_pct) {
+    if (pct >= 80.0f) return COL_RED;
+    if (elapsed_pct >= 0 && pct > elapsed_pct + 5.0f) return COL_ACCENT;
+    return COL_GREEN;
+}
+
 static lv_obj_t* make_ring_label(lv_obj_t* parent, const lv_font_t* font, lv_color_t col) {
     lv_obj_t* lbl = lv_label_create(parent);
     lv_label_set_text(lbl, "");
@@ -476,6 +512,8 @@ static void build_ring_group(lv_obj_t* parent) {
 
     arc_weekly  = make_ring_arc(ring_group, L.ring_d, 8);
     arc_session = make_ring_arc(ring_group, L.ring_d - 44, 26);
+    arc_weekly_pace  = make_pace_tick(ring_group, L.ring_d + 8, 16);
+    arc_session_pace = make_pace_tick(ring_group, L.ring_d - 44 + 12, 38);
 
     lbl_ring_caption = make_ring_label(ring_group, &font_styrene_20, COL_DIM);
     lv_label_set_text(lbl_ring_caption, "5-HOUR");
@@ -523,10 +561,20 @@ static void update_ring(const UsageData* data) {
     int s_pct = (int)(data->session_pct + 0.5f);
     int w_pct = (int)(data->weekly_pct + 0.5f);
 
+    // Share of each window already gone by (5 h and 7 d), -1 when unknown
+    float s_el = data->session_reset_mins >= 0 ? 1.0f - data->session_reset_mins / 300.0f : -1.0f;
+    float w_el = data->weekly_reset_mins >= 0 ? 1.0f - data->weekly_reset_mins / 10080.0f : -1.0f;
+    if (s_el > 1) s_el = 1;
+    if (w_el > 1) w_el = 1;
+    lv_color_t sc = pace_color(data->session_pct, s_el < 0 ? -1 : s_el * 100);
+    lv_color_t wc = pace_color(data->weekly_pct, w_el < 0 ? -1 : w_el * 100);
+
     lv_arc_set_value(arc_session, s_pct);
-    lv_obj_set_style_arc_color(arc_session, pct_color(data->session_pct), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(arc_session, sc, LV_PART_INDICATOR);
     lv_arc_set_value(arc_weekly, w_pct);
-    lv_obj_set_style_arc_color(arc_weekly, pct_color(data->weekly_pct), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(arc_weekly, wc, LV_PART_INDICATOR);
+    set_pace_tick(arc_session_pace, s_el);
+    set_pace_tick(arc_weekly_pace, w_el);
 
     lv_label_set_text_fmt(lbl_ring_pct, "%d", s_pct);
     lv_obj_align(lbl_ring_pct, LV_ALIGN_TOP_MID, -8, L.ring_cy - 62);
@@ -538,7 +586,6 @@ static void update_ring(const UsageData* data) {
     lv_obj_align(lbl_ring_reset, LV_ALIGN_TOP_MID, 0, L.ring_cy + 46);
 
     format_reset_short(data->weekly_reset_mins, rbuf, sizeof(rbuf));
-    lv_color_t wc = pct_color(data->weekly_pct);
     snprintf(buf, sizeof(buf), "#%02x%02x%02x Week %d%%#  #b0aea5 %s#",
              wc.red, wc.green, wc.blue, w_pct, rbuf);
     lv_label_set_text(lbl_ring_week, buf);
@@ -610,7 +657,7 @@ static void init_usage_screen(lv_obj_t* scr) {
     lv_obj_clear_flag(usage_container, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(usage_container, global_click_cb, LV_EVENT_CLICKED, NULL);
 
-    lbl_title = lv_label_create(usage_container);
+    lbl_title = lv_label_create(scr);
     lv_label_set_text(lbl_title, "Usage");
     lv_obj_set_style_text_font(lbl_title, L.title_font, 0);
     lv_obj_set_style_text_color(lbl_title, COL_TEXT, 0);
@@ -676,28 +723,417 @@ static void init_usage_screen(lv_obj_t* scr) {
     lv_obj_align(lbl_anim, LV_ALIGN_BOTTOM_MID, 0, L.anim_y);
 }
 
-// ---- Attention: the mascot walk-on (splash_mascot_attention) plus the
-// message on the status line. Ends on a tap, after 2 minutes, or ui_hide_alert().
-static const uint32_t ALERT_TIMEOUT_MS = 120000;
-static bool        alert_active = false;
-static lv_timer_t* alert_timer;
+// ======== Hi Claude voice overlay ========
+// Long-press anywhere toggles Hi Claude (voice.cpp; the conversation runs on
+// the Mac). While a conversation is on, a full-screen overlay on the top layer
+// shows listening / thinking / speaking, and a tap on it is the same toggle:
+// stop listening, or cut the reply short.
+#if VOICE_ENABLED || defined(BOARD_SIM)
+static lv_obj_t* voice_layer = nullptr;
+static lv_obj_t* voice_ring;
+static lv_obj_t* lbl_voice;
+static lv_obj_t* lbl_voice_hint;
 
-static void alert_timer_cb(lv_timer_t* t) { (void)t; ui_hide_alert(); }
-
-// Registered on the input device, so it sees every tap. A tap that dismisses
-// does nothing else.
-static void alert_tap_cb(lv_event_t* e) {
-    if (!alert_active) return;
-    ui_hide_alert();
-    lv_indev_stop_processing((lv_indev_t*)lv_event_get_user_data(e));
+static void voice_toggle_or_hint(void) {
+    if (!voice_toggle()) ui_voice_hint();
 }
 
-static void init_alert(void) {
-    alert_timer = lv_timer_create(alert_timer_cb, ALERT_TIMEOUT_MS, NULL);
-    lv_timer_pause(alert_timer);
+static void voice_longpress_cb(lv_event_t* e) {
+    lv_indev_wait_release((lv_indev_t*)lv_event_get_user_data(e));   // release sends no CLICKED: page stays
+    voice_toggle_or_hint();
+}
+
+static void voice_tap_cb(lv_event_t* e) { (void)e; voice_toggle_or_hint(); }
+
+static void voice_spin_cb(void* obj, int32_t v) { lv_arc_set_rotation((lv_obj_t*)obj, v); }
+
+static void init_voice(void) {
+    voice_layer = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(voice_layer, L.scr_w, L.scr_h);
+    lv_obj_set_pos(voice_layer, 0, 0);
+    lv_obj_set_style_bg_color(voice_layer, COL_BG, 0);
+    lv_obj_set_style_bg_opa(voice_layer, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(voice_layer, 0, 0);
+    lv_obj_set_style_radius(voice_layer, 0, 0);
+    lv_obj_set_style_pad_all(voice_layer, 0, 0);
+    lv_obj_clear_flag(voice_layer, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(voice_layer, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(voice_layer, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(voice_layer, voice_tap_cb, LV_EVENT_CLICKED, NULL);
+
+    voice_ring = make_ring_arc(voice_layer, L.ring_d + 40, 18);   // wide enough for "Listening"
+    lv_arc_set_bg_angles(voice_ring, 0, 360);
+    lv_obj_set_style_arc_color(voice_ring, COL_ACCENT, LV_PART_INDICATOR);
+
+    lbl_voice = make_ring_label(voice_layer, &font_tiempos_56, COL_TEXT);
+    lv_obj_align(lbl_voice, LV_ALIGN_TOP_MID, 0, L.ring_cy - 40);
+    lbl_voice_hint = make_ring_label(voice_layer, &font_styrene_20, COL_DIM);
+    lv_obj_align(lbl_voice_hint, LV_ALIGN_TOP_MID, 0, L.ring_cy + 36);
+
+#if VOICE_ENABLED
     lv_indev_t* indev = lv_indev_get_next(NULL);
-    if (indev) lv_indev_add_event_cb(indev, alert_tap_cb, LV_EVENT_CLICKED, indev);
-    lv_obj_set_style_text_align(lbl_anim, LV_TEXT_ALIGN_CENTER, 0);
+    if (indev) lv_indev_add_event_cb(indev, voice_longpress_cb, LV_EVENT_LONG_PRESSED, indev);
+#endif
+}
+
+void ui_voice_state(voice_view_t v) {
+    if (!voice_layer) return;
+    lv_anim_delete(voice_ring, NULL);
+    lv_arc_set_rotation(voice_ring, 270);
+    lv_obj_set_style_arc_opa(voice_ring, LV_OPA_COVER, LV_PART_INDICATOR);
+    if (v == VOICE_HIDDEN) { lv_obj_add_flag(voice_layer, LV_OBJ_FLAG_HIDDEN); return; }
+    lv_obj_clear_flag(voice_layer, LV_OBJ_FLAG_HIDDEN);
+
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, voice_ring);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    switch (v) {
+    case VOICE_LISTENING:   // full ring, breathing
+        lv_label_set_text(lbl_voice, "Listening");
+        lv_label_set_text(lbl_voice_hint, "tap when you're done");
+        lv_arc_set_value(voice_ring, 100);
+        lv_anim_set_exec_cb(&a, pulse_cb);
+        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_30);
+        lv_anim_set_duration(&a, 700);
+        lv_anim_set_playback_duration(&a, 700);
+        break;
+    case VOICE_THINKING:    // quarter arc going round
+        lv_label_set_text(lbl_voice, "Thinking");
+        lv_label_set_text(lbl_voice_hint, "");
+        lv_arc_set_value(voice_ring, 25);
+        lv_anim_set_exec_cb(&a, voice_spin_cb);
+        lv_anim_set_values(&a, 0, 360);
+        lv_anim_set_duration(&a, 1100);
+        break;
+    default:                // speaking: steady ring
+        lv_label_set_text(lbl_voice, "Speaking");
+        lv_label_set_text(lbl_voice_hint, "tap to interrupt");
+        lv_arc_set_value(voice_ring, 100);
+        return;
+    }
+    lv_anim_start(&a);
+}
+#else
+void ui_voice_state(voice_view_t v) { (void)v; }
+#endif
+
+// ======== Sessions page ========
+// Up to four Claude Code sessions, waiting ones first: a state dot, the
+// project folder, and how full the context window is.
+static lv_obj_t* lbl_sess_caption;
+static lv_obj_t* lbl_sess_empty;
+static lv_obj_t* sess_dot[SESSION_ROWS];
+static lv_obj_t* sess_name[SESSION_ROWS];
+static lv_obj_t* sess_tokens[SESSION_ROWS];
+static lv_obj_t* sess_bar[SESSION_ROWS];
+static const int SESS_Y0 = 128, SESS_ROW_H = 80;
+
+static lv_obj_t* make_plain(lv_obj_t* parent) {
+    lv_obj_t* o = lv_obj_create(parent);
+    lv_obj_set_style_border_width(o, 0, 0);
+    lv_obj_set_style_pad_all(o, 0, 0);
+    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(o, LV_OBJ_FLAG_EVENT_BUBBLE);
+    return o;
+}
+
+static void build_sessions_screen(lv_obj_t* scr) {
+    sessions_container = lv_obj_create(scr);
+    lv_obj_set_size(sessions_container, L.scr_w, L.scr_h);
+    lv_obj_set_pos(sessions_container, 0, 0);
+    lv_obj_set_style_bg_opa(sessions_container, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(sessions_container, 0, 0);
+    lv_obj_set_style_pad_all(sessions_container, 0, 0);
+    lv_obj_clear_flag(sessions_container, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(sessions_container, global_click_cb, LV_EVENT_CLICKED, NULL);
+
+    lbl_sess_caption = make_ring_label(sessions_container, &font_styrene_20, COL_DIM);
+    lv_label_set_text(lbl_sess_caption, "SESSIONS");
+    lv_obj_set_style_text_letter_space(lbl_sess_caption, 3, 0);
+    lv_obj_align(lbl_sess_caption, LV_ALIGN_TOP_MID, 0, 96);
+
+    lbl_sess_empty = make_ring_label(sessions_container, &font_tiempos_34, COL_DIM);
+    lv_label_set_text(lbl_sess_empty, "No sessions");
+    lv_obj_align(lbl_sess_empty, LV_ALIGN_CENTER, 0, 10);
+
+    const int x_name = 76, right = 40;
+    const int bar_w = L.scr_w - x_name - right;
+    for (int i = 0; i < SESSION_ROWS; i++) {
+        int y = SESS_Y0 + i * SESS_ROW_H;
+        lv_obj_t* d = make_plain(sessions_container);
+        lv_obj_set_size(d, 18, 18);
+        lv_obj_set_pos(d, 44, y + 12);
+        lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+        sess_dot[i] = d;
+
+        // one line: long names end in "..." instead of wrapping under the bar
+        sess_name[i] = make_ring_label(sessions_container, &font_styrene_24, COL_TEXT);
+        lv_label_set_long_mode(sess_name[i], LV_LABEL_LONG_DOT);
+        lv_obj_set_size(sess_name[i], bar_w - 92, 32);
+        lv_obj_set_pos(sess_name[i], x_name, y + 4);
+
+        sess_tokens[i] = make_ring_label(sessions_container, &font_styrene_24, COL_DIM);
+        lv_obj_set_width(sess_tokens[i], 90);
+        lv_obj_set_style_text_align(sess_tokens[i], LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_pos(sess_tokens[i], L.scr_w - right - 90, y + 4);
+
+        lv_obj_t* bar = lv_bar_create(sessions_container);
+        lv_obj_set_size(bar, bar_w, 8);
+        lv_obj_set_pos(bar, x_name, y + 46);
+        lv_bar_set_range(bar, 0, 100);
+        lv_obj_set_style_bg_color(bar, COL_BAR_BG, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_radius(bar, 4, LV_PART_MAIN);
+        lv_obj_set_style_radius(bar, 4, LV_PART_INDICATOR);
+        lv_obj_clear_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(bar, LV_OBJ_FLAG_EVENT_BUBBLE);
+        sess_bar[i] = bar;
+    }
+    SessionList none = {};
+    ui_update_sessions(&none);
+    lv_obj_add_flag(sessions_container, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void dot_pulse_cb(void* obj, int32_t v) { lv_obj_set_style_bg_opa((lv_obj_t*)obj, (lv_opa_t)v, 0); }
+
+void ui_update_sessions(const SessionList* list) {
+    if (!sessions_container) return;
+    if (list->count == 0) lv_obj_clear_flag(lbl_sess_empty, LV_OBJ_FLAG_HIDDEN);
+    else                  lv_obj_add_flag(lbl_sess_empty, LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < SESSION_ROWS; i++) {
+        lv_obj_t* parts[] = { sess_dot[i], sess_name[i], sess_tokens[i], sess_bar[i] };
+        lv_anim_delete(sess_dot[i], dot_pulse_cb);
+        if (i >= list->count) {
+            for (lv_obj_t* o : parts) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        for (lv_obj_t* o : parts) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+        const SessionRow& r = list->rows[i];
+        lv_color_t dc = r.state == SESSION_WAITING ? COL_ACCENT
+                      : r.state == SESSION_RUNNING ? COL_GREEN : lv_color_hex(0x55544f);
+        lv_obj_set_style_bg_color(sess_dot[i], dc, 0);
+        lv_obj_set_style_bg_opa(sess_dot[i], LV_OPA_COVER, 0);
+        if (r.state != SESSION_IDLE) {   // a live session breathes
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, sess_dot[i]);
+            lv_anim_set_exec_cb(&a, dot_pulse_cb);
+            lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_30);
+            lv_anim_set_duration(&a, r.state == SESSION_WAITING ? 450 : 900);
+            lv_anim_set_playback_duration(&a, r.state == SESSION_WAITING ? 450 : 900);
+            lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+            lv_anim_start(&a);
+        }
+        lv_label_set_text(sess_name[i], r.name);
+        lv_obj_set_style_text_color(sess_name[i],
+            r.state == SESSION_WAITING ? COL_ACCENT : r.state == SESSION_RUNNING ? COL_TEXT : COL_DIM, 0);
+
+        int pct = r.max_k > 0 ? (r.tokens_k * 100) / r.max_k : 0;
+        if (pct > 100) pct = 100;
+        lv_color_t bc = pct >= 85 ? COL_RED : pct >= 65 ? COL_AMBER : COL_GREEN;
+        if (r.tokens_k >= 1000) lv_label_set_text_fmt(sess_tokens[i], "%d.%dM", r.tokens_k / 1000, (r.tokens_k % 1000) / 100);
+        else                    lv_label_set_text_fmt(sess_tokens[i], "%dK", r.tokens_k);
+        lv_obj_set_style_text_color(sess_tokens[i], pct >= 85 ? COL_RED : COL_DIM, 0);
+        lv_bar_set_value(sess_bar[i], pct, LV_ANIM_OFF);
+        lv_obj_set_style_bg_color(sess_bar[i], bc, LV_PART_INDICATOR);
+    }
+}
+
+// ======== Cards: permission requests and "Claude is waiting" ========
+// One full-screen card on the top layer. The physical keys sit along one edge
+// of the board; CARD_KEYS_* put the Y / N marks right next to them.
+#ifndef CARD_KEYS_TOP
+#define CARD_KEYS_TOP 1          // 1 = keys along the top edge (Tokki on its stand), 0 = bottom
+#endif
+#define CARD_KEY_X 92            // mark centre, from the left / right edge
+static const uint32_t ALERT_TIMEOUT_MS = 120000;
+static const uint32_t PERM_TIMEOUT_MS  = 40000;    // the hook gives up at 30 s
+static lv_obj_t* card_layer = nullptr;
+static lv_obj_t* lbl_card_kicker;
+static lv_obj_t* lbl_card_title;
+static lv_obj_t* lbl_card_body;
+static lv_obj_t* lbl_card_note;
+static lv_obj_t* card_key_y;
+static lv_obj_t* card_key_n;
+static lv_timer_t* card_timer;
+static bool alert_active = false;
+static bool perm_active = false;
+static bool perm_confined = false;
+static char perm_id[12] = "";
+
+static lv_obj_t* make_key_mark(lv_obj_t* parent, const char* text, lv_color_t col, bool left) {
+    lv_obj_t* m = make_plain(parent);
+    lv_obj_set_size(m, 76, 76);
+    lv_obj_set_style_radius(m, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(m, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_color(m, col, 0);
+    lv_obj_set_style_border_width(m, 4, 0);
+    lv_obj_t* l = make_ring_label(m, &font_styrene_48, col);
+    lv_label_set_text(l, text);
+    lv_obj_center(l);
+    lv_obj_align(m, CARD_KEYS_TOP ? (left ? LV_ALIGN_TOP_LEFT : LV_ALIGN_TOP_RIGHT)
+                                  : (left ? LV_ALIGN_BOTTOM_LEFT : LV_ALIGN_BOTTOM_RIGHT),
+                 left ? CARD_KEY_X - 38 : 38 - CARD_KEY_X, CARD_KEYS_TOP ? 22 : -22);
+    return m;
+}
+
+static void upper_copy(char* dst, const char* src, size_t n) {
+    size_t i = 0;
+    for (; src[i] && i + 1 < n; i++) dst[i] = (src[i] >= 'a' && src[i] <= 'z') ? src[i] - 32 : src[i];
+    dst[i] = '\0';
+}
+
+static void card_close(void) {
+    alert_active = perm_active = false;
+    perm_id[0] = '\0';
+    lv_timer_pause(card_timer);
+    lv_obj_add_flag(card_layer, LV_OBJ_FLAG_HIDDEN);
+    splash_mascot_attention(false);
+}
+
+static void card_timer_cb(lv_timer_t* t) { (void)t; card_close(); }
+
+static void card_tap_cb(lv_event_t* e) {
+    (void)e;
+    if (alert_active) card_close();   // a permission card waits for a key instead
+}
+
+static void init_cards(void) {
+    card_layer = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(card_layer, L.scr_w, L.scr_h);
+    lv_obj_set_pos(card_layer, 0, 0);
+    lv_obj_set_style_bg_color(card_layer, COL_BG, 0);
+    lv_obj_set_style_bg_opa(card_layer, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(card_layer, 0, 0);
+    lv_obj_set_style_radius(card_layer, 0, 0);
+    lv_obj_set_style_pad_all(card_layer, 0, 0);
+    lv_obj_clear_flag(card_layer, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(card_layer, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(card_layer, card_tap_cb, LV_EVENT_CLICKED, NULL);
+
+    const int top = CARD_KEYS_TOP ? 128 : 56;
+    lbl_card_kicker = make_ring_label(card_layer, &font_styrene_20, COL_ACCENT);
+    lv_obj_set_style_text_letter_space(lbl_card_kicker, 2, 0);
+    lv_label_set_long_mode(lbl_card_kicker, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(lbl_card_kicker, L.content_w - 40, 26);
+    lv_obj_set_style_text_align(lbl_card_kicker, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(lbl_card_kicker, LV_ALIGN_TOP_MID, 0, top);
+
+    lbl_card_title = make_ring_label(card_layer, &font_tiempos_56, COL_TEXT);
+    lv_label_set_long_mode(lbl_card_title, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(lbl_card_title, L.content_w - 40);
+    lv_obj_set_style_text_align(lbl_card_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(lbl_card_title, LV_ALIGN_TOP_MID, 0, top + 34);
+
+    lbl_card_body = make_ring_label(card_layer, &font_styrene_24, COL_TEXT);
+    lv_label_set_long_mode(lbl_card_body, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(lbl_card_body, L.content_w - 40, 5 * 30);
+    lv_obj_set_style_text_align(lbl_card_body, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(lbl_card_body, LV_ALIGN_TOP_MID, 0, top + 112);
+
+    lbl_card_note = make_ring_label(card_layer, &font_styrene_20, COL_DIM);
+    lv_label_set_long_mode(lbl_card_note, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(lbl_card_note, L.content_w - 200);
+    lv_obj_set_style_text_align(lbl_card_note, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(lbl_card_note, CARD_KEYS_TOP ? LV_ALIGN_TOP_MID : LV_ALIGN_BOTTOM_MID, 0,
+                 CARD_KEYS_TOP ? 34 : -34);
+
+    card_key_y = make_key_mark(card_layer, "Y", COL_GREEN, true);
+    card_key_n = make_key_mark(card_layer, "N", COL_RED, false);
+
+    card_timer = lv_timer_create(card_timer_cb, ALERT_TIMEOUT_MS, NULL);
+    lv_timer_pause(card_timer);
+    lv_obj_add_flag(card_layer, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void card_open(uint32_t timeout_ms) {
+    lv_obj_set_style_text_color(lbl_card_title, COL_TEXT, 0);
+    lv_obj_clear_flag(card_layer, LV_OBJ_FLAG_HIDDEN);
+    lv_timer_set_period(card_timer, timeout_ms);
+    lv_timer_reset(card_timer);
+    lv_timer_resume(card_timer);
+    splash_mascot_attention(true);
+}
+
+static void card_notice(const char* kicker, const char* title, const char* body) {
+    alert_active = true;
+    lv_label_set_text(lbl_card_kicker, kicker);
+    lv_label_set_text(lbl_card_title, title);
+    lv_label_set_text(lbl_card_body, body);
+    lv_label_set_text(lbl_card_note, "tap to dismiss");
+    lv_obj_add_flag(card_key_y, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(card_key_n, LV_OBJ_FLAG_HIDDEN);
+    card_open(ALERT_TIMEOUT_MS);
+}
+
+void ui_voice_hint(void) {
+    if (perm_active || !card_layer) return;
+    card_notice("HI CLAUDE", "Not listening", "Start hiclaude.py serve on the Mac");
+}
+
+void ui_show_alert(const char* message) {
+    if (perm_active) return;          // the permission card already says it
+    // "Folder: message" from the daemon → kicker + body
+    const char* sep = strstr(message, ": ");
+    char where[40] = "";
+    if (sep && sep - message < (int)sizeof(where) - 1) {
+        memcpy(where, message, sep - message);
+        where[sep - message] = '\0';
+        message = sep + 2;
+    }
+    char kick[40];
+    upper_copy(kick, where[0] ? where : "Claude", sizeof(kick));
+    card_notice(kick, "Your turn", message[0] ? message : "Claude needs your input");
+}
+
+void ui_hide_alert(void) { if (alert_active) card_close(); }
+bool ui_alert_active(void) { return alert_active; }
+
+void ui_show_perm(const PermCard* c) {
+    alert_active = false;
+    perm_active = true;
+    perm_confined = c->confined;
+    strlcpy(perm_id, c->id, sizeof(perm_id));
+    char kick[40];
+    upper_copy(kick, c->where[0] ? c->where : "Claude", sizeof(kick));
+    lv_label_set_text(lbl_card_kicker, kick);
+    lv_label_set_text(lbl_card_title, c->tool[0] ? c->tool : "Permission");
+    lv_label_set_text(lbl_card_body, c->detail);
+    lv_obj_clear_flag(card_key_n, LV_OBJ_FLAG_HIDDEN);
+    if (c->confined) {
+        lv_obj_add_flag(card_key_y, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(lbl_card_note, "Approve on the Mac\nN still denies");
+    } else {
+        lv_obj_clear_flag(card_key_y, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(lbl_card_note, "allow?");
+    }
+    card_open(PERM_TIMEOUT_MS);
+}
+
+void ui_hide_perm(const char* id) {
+    if (!perm_active) return;
+    if (id && strcmp(id, perm_id) != 0) return;
+    card_close();
+}
+
+const char* ui_perm_id(void) { return perm_active && perm_id[0] ? perm_id : nullptr; }
+bool ui_perm_confined(void) { return perm_active && perm_confined; }
+
+void ui_perm_answered(bool yes) {
+    if (!perm_active) return;
+    perm_id[0] = '\0';                // later presses do nothing
+    lv_label_set_text(lbl_card_title, yes ? "Allowed" : "Denied");
+    lv_obj_set_style_text_color(lbl_card_title, yes ? COL_GREEN : COL_RED, 0);
+    lv_label_set_text(lbl_card_note, "sent");
+    lv_timer_set_period(card_timer, 1200);
+    lv_timer_reset(card_timer);
+}
+
+
+static void pulse_cb(void* obj, int32_t v) {
+    lv_obj_set_style_arc_opa((lv_obj_t*)obj, (lv_opa_t)v, LV_PART_INDICATOR);
 }
 
 // ======== Public API ========
@@ -717,6 +1153,7 @@ void ui_init(void) {
     init_battery_icons();
 
     init_usage_screen(scr);
+    if (L.ring) build_sessions_screen(scr);
     splash_init(scr);
 
     if (splash_get_root()) {
@@ -749,7 +1186,12 @@ void ui_init(void) {
         battery_img = nullptr;
     }
 
-    init_alert();
+    lv_obj_set_style_text_align(lbl_anim, LV_TEXT_ALIGN_CENTER, 0);
+#if VOICE_ENABLED || defined(BOARD_SIM)
+    if (L.ring) init_voice();
+#endif
+    init_cards();   // above the voice overlay
+    lv_obj_add_event_cb(scr, gesture_cb, LV_EVENT_GESTURE, NULL);
 }
 
 void ui_update(const UsageData* data) {
@@ -865,8 +1307,14 @@ static void update_view_state(void) {
                       LV_OBJ_FLAG_HIDDEN);
 }
 
+static const uint32_t HOME_AFTER_MS = 60000;   // other pages fall back to usage
+static uint32_t screen_shown_ms = 0;
+
 void ui_tick_anim(void) {
-    if (current_screen != SCREEN_USAGE) return;
+    if (current_screen != SCREEN_USAGE && lv_display_get_inactive_time(NULL) > HOME_AFTER_MS
+        && lv_tick_elaps(screen_shown_ms) > HOME_AFTER_MS)
+        ui_show_screen(SCREEN_USAGE);
+    if (current_screen == SCREEN_SPLASH) return;
     update_view_state();
     if (view_state == 1) splash_mini_tick();   // animate the sleeping creature on the idle screen
 
@@ -892,8 +1340,6 @@ void ui_tick_anim(void) {
             lv_label_set_text(lbl_title, tbuf);
         }
     }
-
-    if (alert_active) return;          // the status line holds the alert message
 
     if (now - anim_msg_start >= ANIM_MSG_MS) {
         anim_msg_idx = (anim_msg_idx + 1) % ANIM_MSG_COUNT;
@@ -932,30 +1378,59 @@ static void apply_battery_visibility(void) {
     else                                  lv_obj_clear_flag(battery_img, LV_OBJ_FLAG_HIDDEN);
 }
 
+// Usage is home: a tap elsewhere comes back to it, a tap on it does nothing.
+// Swipe left / right steps usage -> sessions -> Clawd (and back).
 static void global_click_cb(lv_event_t* e) {
     (void)e;
-    if (current_screen == SCREEN_SPLASH) ui_show_screen(prev_non_splash_screen);
-    else                                  ui_show_screen(SCREEN_SPLASH);
+    if (current_screen != SCREEN_USAGE) ui_show_screen(SCREEN_USAGE);
+}
+
+static void gesture_cb(lv_event_t* e) {
+    (void)e;
+    lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
+    if (dir != LV_DIR_LEFT && dir != LV_DIR_RIGHT) return;
+    static const screen_t order[] = { SCREEN_USAGE, SCREEN_SESSIONS, SCREEN_SPLASH };
+    const int n = sessions_container ? 3 : 2;
+    int i = 0;
+    for (int k = 0; k < 3; k++) if (order[k] == current_screen) i = k;
+    if (!sessions_container && i == 2) i = 1;
+    int step = dir == LV_DIR_LEFT ? 1 : n - 1;
+    screen_t next = order[(i + step) % n];
+    if (!sessions_container && next == SCREEN_SESSIONS) next = SCREEN_SPLASH;
+    ui_show_screen(next);
+    lv_indev_wait_release(lv_indev_active());   // the release after a swipe is not a tap
 }
 
 void ui_show_screen(screen_t screen) {
     lv_obj_add_flag(usage_container, LV_OBJ_FLAG_HIDDEN);
+    if (sessions_container) lv_obj_add_flag(sessions_container, LV_OBJ_FLAG_HIDDEN);
     splash_hide();
 
     switch (screen) {
     case SCREEN_SPLASH:  splash_show(); break;
     case SCREEN_USAGE:   lv_obj_clear_flag(usage_container, LV_OBJ_FLAG_HIDDEN); break;
+    case SCREEN_SESSIONS:
+        if (sessions_container) {
+            lv_obj_clear_flag(sessions_container, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            screen = SCREEN_USAGE;   // small boards: no sessions page
+            lv_obj_clear_flag(usage_container, LV_OBJ_FLAG_HIDDEN);
+        }
+        break;
     default: break;
     }
+    if (screen == SCREEN_SPLASH) lv_obj_add_flag(lbl_title, LV_OBJ_FLAG_HIDDEN);
+    else                         lv_obj_clear_flag(lbl_title, LV_OBJ_FLAG_HIDDEN);
 
-    splash_mascot_set_visible(screen != SCREEN_SPLASH);
+    splash_mascot_set_visible(screen == SCREEN_USAGE);
     if (logo_img) {
-        if (screen == SCREEN_SPLASH) lv_obj_add_flag(logo_img, LV_OBJ_FLAG_HIDDEN);
-        else                          lv_obj_clear_flag(logo_img, LV_OBJ_FLAG_HIDDEN);
+        if (screen != SCREEN_USAGE) lv_obj_add_flag(logo_img, LV_OBJ_FLAG_HIDDEN);
+        else                         lv_obj_clear_flag(logo_img, LV_OBJ_FLAG_HIDDEN);
     }
 
     if (screen != SCREEN_SPLASH) prev_non_splash_screen = screen;
     current_screen = screen;
+    screen_shown_ms = lv_tick_get();
     apply_battery_visibility();
 }
 
@@ -998,24 +1473,4 @@ void ui_update_battery(int percent, bool charging, bool usb_power) {
     }
     lv_image_set_src(battery_img, &battery_dscs[idx]);
     apply_battery_visibility();
-}
-
-void ui_show_alert(const char* message) {
-    alert_active = true;
-    if (current_screen == SCREEN_SPLASH) ui_show_screen(SCREEN_USAGE);
-    splash_mascot_attention(true);
-    lv_label_set_long_mode(lbl_anim, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_width(lbl_anim, L.content_w);
-    lv_label_set_text(lbl_anim, message);
-    lv_timer_reset(alert_timer);
-    lv_timer_resume(alert_timer);
-}
-
-void ui_hide_alert(void) {
-    if (!alert_active) return;
-    alert_active = false;
-    splash_mascot_attention(false);
-    lv_label_set_long_mode(lbl_anim, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(lbl_anim, LV_SIZE_CONTENT);
-    lv_timer_pause(alert_timer);
 }

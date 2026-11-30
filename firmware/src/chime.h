@@ -31,3 +31,15 @@ void chime_play(void);
 
 // Currently a no-op (playback runs in its own task); kept for HAL symmetry.
 void chime_tick(void);
+
+// Shared with voice.cpp (Hi Claude), which reads the mic and plays speech on the
+// same full-duplex I2S bus. Null until chime_init succeeds.
+class I2SClass;
+I2SClass* chime_i2s(void);
+void chime_amp(bool on);
+// Hold while writing to the speaker so the chime and speech never interleave.
+void chime_lock(void);
+void chime_unlock(void);
+// Codec output volume 0..100 (75 = 0 dB; above adds digital gain and can clip).
+// The chime puts its own cfg.volume back before each bell; speech sets its own.
+void chime_volume(uint8_t v);

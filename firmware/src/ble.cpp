@@ -432,6 +432,15 @@ void ble_send_nack(void) {
     }
 }
 
+void ble_send_answer(const char* id, bool yes) {
+    if (state != BLE_STATE_CONNECTED || !tx_char) return;
+    char buf[48];
+    snprintf(buf, sizeof(buf), "{\"pa\":\"%s\",\"v\":\"%c\"}", id, yes ? 'y' : 'n');
+    tx_char->setValue(buf);
+    tx_char->notify();
+    Serial.printf("BLE: answer %s\n", buf);
+}
+
 void ble_set_battery_level(int pct) {
     if (!hid_dev || pct < 0) return;
     if (pct > 100) pct = 100;

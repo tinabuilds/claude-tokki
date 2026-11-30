@@ -25,13 +25,21 @@ import httpx
 from bleak import BleakClient
 from bleak.exc import BleakError
 
+try:                                   # run as a script (launchd)
+    import tokki_extras as tx
+except ImportError:                    # imported as daemon.claude_usage_daemon (tests)
+    from daemon import tokki_extras as tx
+
 DEVICE_NAME = "Claude Tokki"
 SERVICE_UUID = "4c41555a-4465-7669-6365-000000000001"
 RX_CHAR_UUID = "4c41555a-4465-7669-6365-000000000002"
+TX_CHAR_UUID = "4c41555a-4465-7669-6365-000000000003"
 REQ_CHAR_UUID = "4c41555a-4465-7669-6365-000000000004"
 
 POLL_INTERVAL = 60
-TICK = 5
+TICK = 0.5              # permission cards must reach the board within a second
+SESSIONS_EVERY = 5      # sessions page refresh check
+SESSIONS_RESEND = 60    # resend even when unchanged (board may have rebooted)
 CONNECT_TIMEOUT = 20.0
 
 # macOS: token lives in Keychain (service "Claude Code-credentials").
@@ -62,10 +70,26 @@ API_BODY = {
 }
 
 
+# On a 401 the daemon asks Claude Code to renew its own token by running one tiny
+# CLI prompt (the CLI refreshes an expired access token before calling the API).
+# The daemon still never talks to the OAuth endpoint itself. Cooldown keeps a
+# genuinely dead login from spawning the CLI every poll.
+CLI_NUDGE_COOLDOWN = 30 * 60
+CLI_NUDGE_TIMEOUT = 120.0
+CLI_NUDGE_ARGS = (
+    "-p", "ok", "--model", "haiku",
+    "--no-session-persistence",
+    # Run from a dir with no .claude/ so no user hooks fire (the attention hook
+    # would otherwise flash the device) and no MCP servers start.
+    "--setting-sources", "project", "--strict-mcp-config",
+)
+_last_cli_nudge: dict[Path, float] = {}
+
+
 class TokenExpired(Exception):
     """Raised by poll_api on a 401/403 — the access token is dead. The daemon never
-    refreshes (pure free-ride: Claude Code owns refreshing), so the caller just
-    signals "No data" to the device until the CLI re-seeds the token."""
+    calls the OAuth endpoint itself; poll_active nudges the Claude Code CLI to renew
+    it (see nudge_cli_renewal), and if that fails signals "No data" to the device."""
 
 
 def log(msg: str) -> None:
@@ -551,6 +575,74 @@ class PlanSelector:
 _SELECTOR = PlanSelector()
 
 
+def _claude_cli() -> str | None:
+    """Path to the Claude Code CLI. launchd's PATH is short, so look in the
+    native installer's ~/.local/bin as well."""
+    extra = f"{Path.home() / '.local' / 'bin'}:/opt/homebrew/bin:/usr/local/bin"
+    return shutil.which("claude", path=f"{extra}:{os.environ.get('PATH', '')}")
+
+
+async def nudge_cli_renewal(config_dir: Path) -> bool:
+    """Run one tiny `claude -p` so Claude Code renews the expired access token for
+    ``config_dir`` with its refresh token. Returns True when the CLI ran cleanly.
+
+    At most once per CLI_NUDGE_COOLDOWN per dir, so a login that's truly dead
+    (refresh token revoked) doesn't spawn the CLI every poll.
+    """
+    now = time.monotonic()
+    last = _last_cli_nudge.get(config_dir)
+    if last is not None and now - last < CLI_NUDGE_COOLDOWN:
+        return False
+    _last_cli_nudge[config_dir] = now
+    cli = _claude_cli()
+    if not cli:
+        log("Token expired and Claude Code CLI not found; can't renew")
+        return False
+    env = dict(os.environ)
+    env["PATH"] = f"{Path(cli).parent}:{env.get('PATH', '/usr/bin:/bin')}"
+    # Keychain lookups need USER; launchd doesn't always set it.
+    env.setdefault("USER", getpass.getuser())
+    env.setdefault("LOGNAME", env["USER"])
+    if config_dir != DEFAULT_CONFIG_DIR:
+        env["CLAUDE_CONFIG_DIR"] = str(config_dir)
+    ATTENTION_DIR.mkdir(parents=True, exist_ok=True)
+    log(f"Token in {config_dir} expired; asking Claude Code CLI to renew it")
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            cli, *CLI_NUDGE_ARGS, cwd=str(ATTENTION_DIR), env=env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as e:
+        log(f"CLI renewal failed to start: {e}")
+        return False
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=CLI_NUDGE_TIMEOUT)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        log("CLI renewal timed out")
+        return False
+    if proc.returncode != 0:
+        log(f"CLI renewal exited {proc.returncode}: "
+            f"{out.decode(errors='replace').strip()[:200]}")
+        return False
+    log("CLI renewal done; retrying with the renewed token")
+    return True
+
+
+async def _poll_with_renewal(config_dir: Path, token: str) -> dict | None:
+    """poll_api; on a 401 nudge the CLI to renew the token and retry once.
+    Raises TokenExpired when the token is still dead."""
+    try:
+        return await poll_api(token)
+    except TokenExpired:
+        if not await nudge_cli_renewal(config_dir):
+            raise
+    token = read_token_for(config_dir)
+    if not token:
+        raise TokenExpired()
+    return await poll_api(token)
+
+
 async def poll_active(selector: PlanSelector = _SELECTOR) -> tuple[dict | None, bool]:
     """Poll every configured config dir; return ``(active_payload, all_dead)``.
 
@@ -563,8 +655,9 @@ async def poll_active(selector: PlanSelector = _SELECTOR) -> tuple[dict | None, 
     signal "No data". False when at least one token authenticated — including a
     transient non-auth poll failure worth retrying silently rather than idling.
 
-    Pure free-ride: a 401 (TokenExpired) means that dir's token has expired and
-    only Claude Code (its owner) can re-seed it — we never refresh it ourselves.
+    Free-ride: a 401 (TokenExpired) means that dir's token has expired and only
+    Claude Code (its owner) can re-seed it. We never refresh it ourselves; we nudge
+    the CLI to do so (at most once per CLI_NUDGE_COOLDOWN) and retry once.
     """
     dirs = read_config_dirs()
     payloads: dict[Path, dict] = {}
@@ -576,7 +669,7 @@ async def poll_active(selector: PlanSelector = _SELECTOR) -> tuple[dict | None, 
             log(f"No token in {d}; skipping")
             continue
         try:
-            payload = await poll_api(token)
+            payload = await _poll_with_renewal(d, token)
         except TokenExpired:
             log(f"Token in {d} expired/invalid; skipping")
             continue
@@ -670,6 +763,37 @@ class Session:
         rx = client.services.get_characteristic(RX_CHAR_UUID)
         self.max_write = rx.max_write_without_response_size if rx else DEFAULT_MAX_WRITE
         log(f"Max write size: {self.max_write} bytes")
+
+    def _on_tx(self, _char, data: bytearray) -> None:
+        """Board → Mac: acks, and permission answers {"pa": id, "v": "y"|"n"}."""
+        try:
+            msg = json.loads(bytes(data).decode())
+        except (ValueError, UnicodeDecodeError):
+            return
+        if isinstance(msg, dict) and msg.get("pa"):
+            yes = msg.get("v") == "y"
+            ok = tx.write_answer(str(msg["pa"]), yes)
+            log(f"Board answered {msg['pa']}: {'allow' if yes else 'deny'}"
+                + ("" if ok else " (request already gone)"))
+
+    async def setup_tx_subscription(self) -> None:
+        try:
+            await asyncio.wait_for(self.client.start_notify(TX_CHAR_UUID, self._on_tx), timeout=10)
+        except (BleakError, ValueError, asyncio.TimeoutError) as e:
+            log(f"Answer subscription unavailable: {e!r}")
+
+    async def write_raw(self, payload: dict) -> bool:
+        data = json.dumps(payload, separators=(",", ":")).encode()
+        if len(data) > self.max_write:
+            log(f"Dropping oversize {payload.get('k')} payload ({len(data)} bytes)")
+            return False
+        log(f"Sending: {data.decode()}")
+        try:
+            await self.client.write_gatt_char(RX_CHAR_UUID, data, response=False)
+            return True
+        except BleakError as e:
+            log(f"Write failed: {e}")
+            return False
 
     def _on_refresh(self, _char, _data: bytearray) -> None:
         log("Refresh requested by device")
@@ -827,6 +951,11 @@ async def connect_and_run(target, stop_event: asyncio.Event) -> bool:
     take_clears()
     session = Session(client)
     await session.setup_refresh_subscription()
+    await session.setup_tx_subscription()
+    shown_perm = None       # id of the permission card on the board
+    last_sessions = None
+    last_sessions_sent = 0.0
+    last_sessions_check = 0.0
 
     last_poll = 0.0
     used_successfully = False
@@ -837,6 +966,28 @@ async def connect_and_run(target, stop_event: asyncio.Event) -> bool:
         while client.is_connected and not stop_event.is_set():
             now = time.time()
             elapsed = now - last_poll
+            tx.touch_link(True)
+
+            # Permission cards: one on the board at a time, oldest first.
+            perms = tx.pending_perms()
+            ids = {p["id"] for p in perms}
+            if shown_perm and shown_perm not in ids:
+                if await session.write_raw({"k": "pc", "id": shown_perm}):
+                    shown_perm = None
+            if not shown_perm and perms:
+                req = perms[0]
+                beep = read_onoff_setting("beep") == "on"
+                if await session.write_raw(tx.perm_payload(req, beep, session.max_write)):
+                    shown_perm = req["id"]
+
+            # Sessions page
+            if now - last_sessions_check >= SESSIONS_EVERY:
+                last_sessions_check = now
+                sp = tx.sessions_payload(now)
+                if sp != last_sessions or now - last_sessions_sent >= SESSIONS_RESEND:
+                    if await session.write_raw(sp):
+                        last_sessions, last_sessions_sent = sp, now
+
             # The firmware treats every write as a full payload, so alerts and
             # clears go out with a fresh poll, never on their own.
             # One alert slot, latest wins: two sessions alerting in the same tick
@@ -849,19 +1000,23 @@ async def connect_and_run(target, stop_event: asyncio.Event) -> bool:
             if new_alert is not None and not repeat:
                 alert, alert_unsent, clear_unsent = new_alert, True, False
             clears = take_clears()
+            ls = tx.lamp_state(alert["s"]) if alert and alert["s"] else None
+            if ls and ls[0] != "wait" and ls[1] > alert["t"] + 1:
+                clears[alert["s"]] = ls[1]     # the session moved on (claude_lamp hook)
             if alert and clears.get(alert["s"], 0) > alert["t"]:
                 clear_unsent = not alert_unsent   # never shown, nothing to clear
                 alert, alert_unsent = None, False
             if (alert_unsent or clear_unsent or session.refresh_requested.is_set()
                     or elapsed >= POLL_INTERVAL):
                 session.refresh_requested.clear()
-                # Pure free-ride: read whatever access token(s) Claude Code
-                # currently holds across the configured config dirs and NEVER
-                # refresh them ourselves. Claude Code (the token's owner) does all
-                # refreshing; refreshing here would race its rotation and feed the
-                # OAuth endpoint's rate limit (429). When no dir has a usable token
+                # Free-ride: read whatever access token(s) Claude Code currently
+                # holds across the configured config dirs and NEVER refresh them
+                # ourselves. Claude Code (the token's owner) does all refreshing;
+                # refreshing here would race its rotation and feed the OAuth
+                # endpoint's rate limit (429). On a 401 poll_active nudges the CLI
+                # to renew (rate-limited). When no dir still has a usable token
                 # we signal "No data" so the device idles instead of holding stale
-                # numbers until the CLI re-seeds it.
+                # numbers.
                 payload, dead = await poll_active()
                 extra = {}
                 if alert_unsent:
@@ -897,6 +1052,7 @@ async def connect_and_run(target, stop_event: asyncio.Event) -> bool:
             except asyncio.TimeoutError:
                 pass
     finally:
+        tx.touch_link(False)
         try:
             await client.disconnect()
         except BleakError:

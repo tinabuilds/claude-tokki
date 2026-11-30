@@ -2,21 +2,49 @@
 
 ## About this fork: Claude Tokki
 
-A fork of [Clawdmeter](https://github.com/HermannBjorgvin/Clawdmeter) by Hermann Björgvin. All credit for the original firmware, daemon and Clawd animations goes to him. Tested on the **Waveshare ESP32-S3-Touch-AMOLED-2.16**.
+A fork of [Clawdmeter](https://github.com/HermannBjorgvin/Clawdmeter) by Hermann Björgvin. All credit for the original firmware, daemon and Clawd animations goes to him. Built and tested on the **Waveshare ESP32-S3-Touch-AMOLED-2.16** with macOS. The 3D-printed Clawd stand it sits in (key caps read **Y / mic / N**) is on MakerWorld.
 
 What this fork changes:
 
-- **Ring gauge usage page** for the 480×480 screen: inner ring = 5-hour window, outer ring = weekly, big Tiempos digits in the middle
+- **Usage is the home page**: ring gauges for the 480x480 screen, inner ring = 5-hour window, outer ring = weekly, big Tiempos digits in the middle. A short **pace tick** on each ring marks how much of the window has gone by; the ring turns orange when usage runs ahead of it
+- **Swipe** left / right for the **sessions page** and the Clawd animation; **tap** goes back to usage
+- **Sessions page**: up to 4 Claude Code sessions from the last few hours, each with a running / waiting dot, its name and how full its context window is (turns red past 85%)
+- **Permission cards with real keys**: when Claude Code asks for permission, the board shows the tool and the command / file, and the side keys answer it: **Y = allow, N = deny**. The Mac prompt stays up too; whichever you answer first wins, and no answer in 30 s leaves it to the Mac. A "Claude is waiting" card shows when a session needs you; N dismisses it
+- With no card up, the side keys only wake the screen (upstream sends Space / Shift+Tab over BLE HID; this fork doesn't)
+- Screen stays on while on USB power; goes dark after 1 minute on battery
 - BLE device renamed to **Claude Tokki** (firmware + macOS daemon)
 - Simulator hook `SIM_START_USAGE=1` to boot straight into the usage page for headless screenshots
 
-Branches:
+### Setup on the Mac
 
-- `claude-tokki`: the Claude usage changes only
-- `printer`: the above, plus a **Bambu Lab printer status page**
+Flash and install the daemon as upstream describes below. Then add the hooks to `~/.claude/settings.json` (fix the path to where you cloned this repo):
 
-Same licensing caveat as upstream applies (see below): proprietary fonts and Clawd assets, no license granted.
+```json
+{
+  "hooks": {
+    "PermissionRequest": [{ "hooks": [
+      { "type": "command", "command": "python3 /path/to/Clawdmeter/daemon/tokki_hook.py perm", "timeout": 40 },
+      { "type": "command", "command": "python3 /path/to/Clawdmeter/daemon/tokki_hook.py session" } ] }],
+    "Notification":      [{ "hooks": [
+      { "type": "command", "command": "python3 /path/to/Clawdmeter/daemon/tokki_hook.py notify" },
+      { "type": "command", "command": "python3 /path/to/Clawdmeter/daemon/tokki_hook.py session" } ] }],
+    "UserPromptSubmit":  [{ "hooks": [{ "type": "command", "command": "python3 /path/to/Clawdmeter/daemon/tokki_hook.py session" }] }],
+    "PreToolUse":        [{ "hooks": [{ "type": "command", "command": "python3 /path/to/Clawdmeter/daemon/tokki_hook.py session" }] }],
+    "PostToolUse":       [{ "hooks": [{ "type": "command", "command": "python3 /path/to/Clawdmeter/daemon/tokki_hook.py session" }] }],
+    "Stop":              [{ "hooks": [{ "type": "command", "command": "python3 /path/to/Clawdmeter/daemon/tokki_hook.py session" }] }],
+    "SessionEnd":        [{ "hooks": [{ "type": "command", "command": "python3 /path/to/Clawdmeter/daemon/tokki_hook.py session" }] }]
+  }
+}
+```
 
+The hooks only write small files under `~/.config/`; the daemon carries them to the board over Bluetooth and writes the key press back. If the board isn't connected, the permission hook steps aside at once.
+
+Optional:
+
+- **Session names**: the sessions page uses each session's title. Titles that aren't plain English are shortened to an English label by a local [Ollama](https://ollama.com) model (`qwen3.5:9b`, set in `daemon/tokki_extras.py`). Without Ollama those rows just show no name
+- **Middle (mic) key**: talks to a separate voice app on the Mac over Wi-Fi, which isn't in this repo. Without it the key shows a hint and does nothing else. `tools/wifi_setup.py` puts the board on your Wi-Fi
+
+Same licensing caveat as upstream applies (see below): proprietary fonts and Clawd assets, no license granted. Not affiliated with Anthropic.
 
 > Also check out [Beam](https://github.com/notaharness/beam)! A CLI that lets you pair your machines using a passkey and [@Tailscale's tailcat](https://tailscale.com/blog/tailcat).
 

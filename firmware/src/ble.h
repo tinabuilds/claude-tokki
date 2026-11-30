@@ -20,6 +20,8 @@ const char* ble_get_data(void);
 void ble_send_ack(void);
 void ble_send_nack(void);
 void ble_request_refresh(void);
+// Permission-card answer to the daemon: {"pa":id,"v":"y"|"n"} on the TX characteristic.
+void ble_send_answer(const char* id, bool yes);
 
 void ble_set_battery_level(int pct);
 

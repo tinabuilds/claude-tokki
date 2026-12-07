@@ -42,7 +42,7 @@ The hooks only write small files under `~/.config/`; the daemon carries them to 
 Optional:
 
 - **Session names**: the sessions page uses each session's title. Titles that aren't plain English are shortened to an English label by a local [Ollama](https://ollama.com) model (`qwen3.5:9b`, set in `daemon/tokki_extras.py`). Without Ollama those rows just show no name
-- **Middle (mic) key**: talks to a separate voice app on the Mac over Wi-Fi, which isn't in this repo. Without it the key shows a hint and does nothing else. `tools/wifi_setup.py` puts the board on your Wi-Fi
+- **Middle (mic) key**: talks to a separate voice app on the Mac over Wi-Fi, which isn't in this repo. Without it the key shows a hint and does nothing else. `tools/wifi_setup.py` puts the board on your Wi-Fi. A press or a hold both count as a mic press while the Mac is connected; hold 3 s + release only re-pairs when the board is not connected, so holding the key to talk never drops the bond
 
 Same licensing caveat as upstream applies (see below): proprietary fonts and Clawd assets, no license granted. Not affiliated with Anthropic.
 

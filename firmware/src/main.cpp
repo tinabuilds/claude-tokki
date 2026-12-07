@@ -349,6 +349,17 @@ static uint32_t     pair_long_seen_ms = 0;
 
 static void pair_tick(void) {
     if (pair_state == PAIR_IDLE && power_hal_pwr_long_pressed()) {
+        // The middle key is also the Hi Claude mic key, and holding a mic key to
+        // talk is natural: that hold used to wipe the bond (Mac lost the board,
+        // screen said "To pair"). While a host is connected there is nothing to
+        // re-pair, so a hold is just a mic press and the bond stays. The gesture
+        // still pairs whenever the board is not connected.
+        if (ble_get_state() == BLE_STATE_CONNECTED) {
+            Serial.println("PWR long-press while connected: mic key, bond kept");
+            idle_note_activity();
+            if (!voice_toggle()) ui_voice_hint();
+            return;
+        }
         pair_state = PAIR_PENDING;
         pair_long_seen_ms = millis();
         (void)power_hal_pwr_released();  // drain any stale release edge

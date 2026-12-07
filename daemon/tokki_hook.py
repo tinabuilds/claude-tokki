@@ -71,9 +71,16 @@ def link_up() -> bool:
 
 ASKING_TOOLS = {"AskUserQuestion", "ExitPlanMode"}   # questions, not Y/N: the Notification card covers them
 
+# The desktop app confirms its own tools in its own dialog and ignores a hook's
+# allow (2026-12-07: board said Y at +4 s, run_in_terminal still waited for the
+# Mac). A card there would be a button that does nothing, so skip them.
+APP_GATED = ("mcp__terminal__", "mcp__computer-use__request_",
+             "mcp__Claude_Browser__request_access")
+
 
 def perm(ev: dict) -> None:
-    if str(ev.get("tool_name", "")) in ASKING_TOOLS:
+    tool_name = str(ev.get("tool_name", ""))
+    if tool_name in ASKING_TOOLS or tool_name.startswith(APP_GATED):
         return
     if not link_up():
         return                              # board not connected: Mac prompt only

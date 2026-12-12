@@ -3,7 +3,7 @@
 # that runs this, with the buyer's choices as flags:
 #
 #   /bin/bash -c "$(curl -fsSL <raw url>/tools/tokki-setup.sh)" - \
-#       --style ring --clawd on --sessions on --fable on --credits on --keys on --brightness 3
+#       --style ring --clawd on --sessions on --fable on --credits on --clock off --keys on --brightness 3
 #
 # Run again with other flags to change settings: the helper picks them up in
 # a few seconds. --uninstall removes everything this script added.
@@ -34,7 +34,7 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$HOME/Library/Logs/claude-tokki.log"
 DRY="${TOKKI_DRY_RUN:-}"
 
-STYLE=ring CLAWD=on SESSIONS=on FABLE=on CREDITS=on KEYS=on BRIGHTNESS=3 UNINSTALL=
+STYLE=ring CLAWD=on SESSIONS=on FABLE=on CREDITS=on CLOCK=off KEYS=on BRIGHTNESS=3 UNINSTALL=
 say()  { printf '  %s\n' "$*"; }
 step() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 die()  { printf '\n\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
@@ -49,6 +49,7 @@ while [ $# -gt 0 ]; do
         --sessions)   SESSIONS="${2:-}"; onoff sessions "$SESSIONS"; shift ;;
         --fable)      FABLE="${2:-}"; onoff fable "$FABLE"; shift ;;
         --credits)    CREDITS="${2:-}"; onoff credits "$CREDITS"; shift ;;
+        --clock)      CLOCK="${2:-}"; onoff clock "$CLOCK"; shift ;;
         --keys)       KEYS="${2:-}"; onoff keys "$KEYS"; shift ;;
         --brightness) BRIGHTNESS="${2:-}"; case "$BRIGHTNESS" in 1|2|3|4) ;; *) die "--brightness takes 1 to 4";; esac; shift ;;
         --uninstall)  UNINSTALL=1 ;;
@@ -168,13 +169,13 @@ say "Helper ready in ~/.tokki"
 step "3/5  Saving your display settings"; STEP="Saving your display settings"
 mkdir -p "$(dirname "$CONFIG_FILE")"
 touch "$CONFIG_FILE"
-for kv in "style=$STYLE" "clawd=$CLAWD" "sessions=$SESSIONS" "fable=$FABLE" "credits=$CREDITS" "brightness=$BRIGHTNESS"; do
+for kv in "style=$STYLE" "clawd=$CLAWD" "sessions=$SESSIONS" "fable=$FABLE" "credits=$CREDITS" "clock=$( [ "$CLOCK" = on ] && echo auto || echo off )" "brightness=$BRIGHTNESS"; do
     k="${kv%%=*}"; v="${kv#*=}"
     grep -vE "^[[:space:]]*$k[[:space:]]*=" "$CONFIG_FILE" > "$CONFIG_FILE.tmp" || true
     echo "$k = $v" >> "$CONFIG_FILE.tmp"
     mv "$CONFIG_FILE.tmp" "$CONFIG_FILE"
 done
-say "Style: $STYLE | Clawd: $CLAWD | Sessions: $SESSIONS | Fable: $FABLE | Credits: $CREDITS | Brightness: $BRIGHTNESS/4"
+say "Style: $STYLE | Clawd: $CLAWD | Sessions: $SESSIONS | Fable: $FABLE | Credits: $CREDITS | Clock: $CLOCK | Brightness: $BRIGHTNESS/4"
 
 step "4/5  Connecting Claude Code to the Tokki"; STEP="Connecting Claude Code to the Tokki"
 write_hooks "$VENV/bin/python" "$SESSIONS" "$KEYS"

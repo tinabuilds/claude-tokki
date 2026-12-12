@@ -470,7 +470,7 @@ def read_chime_setting() -> str:
 def read_clock_setting() -> str:
     """Read the `clock` option from the config file. One of: off|auto|12|24.
 
-    Defaults to "off" (no clock; the device keeps showing "Usage") so existing
+    Defaults to "off" (no clock at the top of the screen) so existing
     setups are unaffected until the user opts in.
     """
     try:

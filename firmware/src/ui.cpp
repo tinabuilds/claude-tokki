@@ -564,14 +564,18 @@ static void format_reset_short(int mins, char* buf, size_t len) {
 }
 
 static bool ring_shown = false;
-// No "Usage" title on any page: the usage page fills the screen with its
-// gauges and the sessions page has its own heading.
+// No "Usage" title: the top line is only the optional clock. Over the ring
+// it is small and sits above the gauge; elsewhere it takes the title spot.
 static void sync_title(void) {
     if (!lbl_title) return;
-    if (current_screen == SCREEN_SPLASH || current_screen == SCREEN_USAGE || current_screen == SCREEN_SESSIONS)
+    if (clock_base_epoch <= 0 || current_screen == SCREEN_SPLASH) {
         lv_obj_add_flag(lbl_title, LV_OBJ_FLAG_HIDDEN);
-    else
-        lv_obj_clear_flag(lbl_title, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    bool small = current_screen == SCREEN_USAGE && ring_shown;
+    lv_obj_set_style_text_font(lbl_title, small ? &font_styrene_28 : L.title_font, 0);
+    lv_obj_align(lbl_title, LV_ALIGN_TOP_MID, small ? 0 : L.title_nudge, small ? 0 : L.title_y);
+    lv_obj_clear_flag(lbl_title, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void show_ring(bool on) {
@@ -749,7 +753,7 @@ static void init_usage_screen(lv_obj_t* scr) {
     lv_obj_add_event_cb(usage_container, global_click_cb, LV_EVENT_CLICKED, NULL);
 
     lbl_title = lv_label_create(scr);
-    lv_label_set_text(lbl_title, "Usage");
+    lv_label_set_text(lbl_title, "");
     lv_obj_set_style_text_font(lbl_title, L.title_font, 0);
     lv_obj_set_style_text_color(lbl_title, COL_TEXT, 0);
     // The nudge balances the corner logo on the left; smaller on small
@@ -1321,14 +1325,16 @@ void ui_update(const UsageData* data) {
     data_received = true;
 
     if (data->clock_epoch > 0) {    // daemon supplied wall-clock time → drive the title clock
+        if (clock_base_epoch <= 0) clock_last_min = -1;   // just turned on: draw it now
         clock_base_epoch = data->clock_epoch;
         clock_base_ms = last_data_ms;
         clock_fmt = data->clock_fmt;
-    } else if (clock_base_epoch != 0) {   // clock turned off daemon-side → revert title to "Usage"
+    } else if (clock_base_epoch != 0) {   // clock turned off daemon-side → hide it
         clock_base_epoch = 0;
         clock_last_min = -1;
-        lv_label_set_text(lbl_title, "Usage");
+        lv_label_set_text(lbl_title, "");
     }
+    sync_title();
 
     last_usage = *data;
     last_usage_set = true;

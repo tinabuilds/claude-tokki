@@ -12,6 +12,7 @@
 #include "idle.h"
 #include "idle_cfg.h"
 #include "brightness.h"
+#include "settings.h"
 #include "wifi.h"
 #include "tokki.h"
 #include "voice.h"
@@ -135,6 +136,9 @@ static bool parse_json(const char* json, UsageData* out) {
     strlcpy(out->reset_date, doc["rd"] | "", sizeof(out->reset_date));
     out->clock_epoch = doc["t"] | 0L;
     out->clock_fmt = doc["tf"] | 24;
+    out->fable_pct = doc["wf"] | -1;
+    out->credit_used = doc["xc"] | -1;
+    out->credit_limit = doc["xl"] | 0;
     out->ok = doc["ok"] | false;
     out->valid = true;
     return true;
@@ -160,6 +164,9 @@ static bool handle_extra(const char* json, bool* ok) {
         idle_note_activity();
         ui_show_perm(&c);
         if (doc["b"].as<bool>()) sound_hal_play_reset();
+    } else if (!strcmp(k, "cfg")) {
+        settings_apply_cfg(json);
+        ui_apply_settings();   // brightness applies itself; pages and style redraw here
     } else if (!strcmp(k, "pc")) {
         ui_hide_perm(doc["id"] | "");
     } else if (!strcmp(k, "ss")) {
@@ -280,6 +287,7 @@ void setup() {
     display_hal_init();
     display_hal_begin();
     idle_init();        // takes over panel brightness and starts the idle timer
+    settings_init();    // style / pages / Fable strip from NVS, before the UI is built
     brightness_init();  // load the user's saved brightness level and apply via idle
 
     power_hal_init();
@@ -323,6 +331,7 @@ void setup() {
 #ifdef BOARD_SIM
     if (getenv("SIM_START_USAGE")) ui_show_screen(SCREEN_USAGE);   // headless shots of the usage view
     if (getenv("SIM_START_SESSIONS")) ui_show_screen(SCREEN_SESSIONS);
+    if (getenv("SIM_START_CLAWD")) ui_show_screen(SCREEN_SPLASH);
     if (getenv("SIM_VOICE")) ui_voice_state((voice_view_t)atoi(getenv("SIM_VOICE")));   // 1-3
 #endif
 

@@ -369,6 +369,99 @@ def read_onoff_setting(name: str) -> str:
     return "off"
 
 
+def read_value_setting(name: str, allowed: tuple[str, ...], default: str) -> str:
+    """Read a one-of option from the config file; anything else is the default."""
+    try:
+        if CONFIG_FILE.exists():
+            for line in CONFIG_FILE.read_text().splitlines():
+                line = line.split("#", 1)[0].strip()
+                if "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                if key.strip().lower() == name and val.strip().lower() in allowed:
+                    default = val.strip().lower()
+    except OSError:
+        pass
+    return default
+
+
+def display_settings_payload() -> dict:
+    """The board's display settings (firmware settings.h), from the config file:
+
+        style      = ring | bars      usage page as ring gauges or two bars
+        clawd      = on | off         Clawd page + the small Clawd on the usage page
+        sessions   = on | off         sessions page
+        fable      = on | off         purple Fable strip on the weekly meter
+        credits    = on | off         usage credits (extra usage) meter
+        brightness = 1 | 2 | 3 | 4    dim .. full (3 = the factory level)
+
+    Unset keys keep the board as it ships: ring, everything on, brightness 3.
+    """
+    on = lambda k: 0 if read_value_setting(k, ("on", "off"), "on") == "off" else 1
+    return {
+        "k": "cfg",
+        "style": read_value_setting("style", ("ring", "bars"), "ring"),
+        "clawd": on("clawd"),
+        "sess": on("sessions"),
+        "fable": on("fable"),
+        "cred": on("credits"),
+        "brt": int(read_value_setting("brightness", ("1", "2", "3", "4"), "3")),
+    }
+
+
+# Fable's weekly limit and the usage credits come from the usage endpoint,
+# not the rate-limit headers. Read at most every FABLE_EVERY seconds; the
+# board keeps the last value.
+USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+FABLE_EVERY = 300
+_fable_cache: dict = {"at": 0.0, "pct": None, "xc": None, "xl": None}
+
+
+async def _read_usage_extras(token: str) -> None:
+    now = time.time()
+    if now - _fable_cache["at"] < FABLE_EVERY:
+        return
+    _fable_cache["at"] = now
+    headers = {k: v for k, v in API_HEADERS_TEMPLATE.items() if k != "Content-Type"}
+    headers["Authorization"] = f"Bearer {token}"
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as http:
+            resp = await http.get(USAGE_URL, headers=headers)
+        if resp.status_code >= 400:
+            log(f"Usage endpoint HTTP {resp.status_code}")
+            return
+        body = resp.json()
+        pct = None
+        for lim in body.get("limits") or []:
+            model = ((lim.get("scope") or {}).get("model") or {})
+            if lim.get("kind") == "weekly_scoped" and model.get("display_name") == "Fable":
+                pct = int(round(float(lim.get("percent") or 0)))
+        _fable_cache["pct"] = pct
+        # Usage credits: amounts in cents ("decimal_places": 2), USD.
+        xu = body.get("extra_usage") or {}
+        if xu.get("is_enabled") and xu.get("monthly_limit"):
+            _fable_cache["xc"] = int(round(float(xu.get("used_credits") or 0)))
+            _fable_cache["xl"] = int(round(float(xu["monthly_limit"])))
+        else:
+            _fable_cache["xc"] = _fable_cache["xl"] = None
+    except (httpx.HTTPError, ValueError, TypeError) as e:
+        log(f"Usage endpoint failed: {e}")
+
+
+async def fable_pct(token: str) -> int | None:
+    """Percent of the Fable weekly limit used, or None when the account has none."""
+    await _read_usage_extras(token)
+    return _fable_cache["pct"]
+
+
+async def usage_credits(token: str) -> tuple[int, int] | None:
+    """(used, monthly limit) in cents, or None when usage credits are off."""
+    await _read_usage_extras(token)
+    if _fable_cache["xl"] is None:
+        return None
+    return _fable_cache["xc"], _fable_cache["xl"]
+
+
 def read_chime_setting() -> str:
     """Read the `chime` option (session-reset chime). One of: off|on."""
     return read_onoff_setting("chime")
@@ -502,6 +595,16 @@ async def poll_api(token: str) -> dict | None:
         }
     add_chime_field(payload)   # adds "c":1 iff the config opts in
     add_clock_fields(payload)   # adds "t" + "tf" iff the config opts in
+    if payload["acct"] == "pro":
+        cfg = display_settings_payload()
+        if cfg["fable"]:
+            wf = await fable_pct(token)
+            if wf is not None:
+                payload["wf"] = wf
+        if cfg["cred"]:
+            xc = await usage_credits(token)
+            if xc is not None:
+                payload["xc"], payload["xl"] = xc
     return payload
 
 
@@ -956,6 +1059,7 @@ async def connect_and_run(target, stop_event: asyncio.Event) -> bool:
     last_sessions = None
     last_sessions_sent = 0.0
     last_sessions_check = 0.0
+    last_cfg = None          # display settings last written to the board
 
     last_poll = 0.0
     used_successfully = False
@@ -980,11 +1084,15 @@ async def connect_and_run(target, stop_event: asyncio.Event) -> bool:
                 if await session.write_raw(tx.perm_payload(req, beep, session.max_write)):
                     shown_perm = req["id"]
 
-            # Sessions page
+            # Sessions page (and the display settings, re-read at the same pace)
             if now - last_sessions_check >= SESSIONS_EVERY:
                 last_sessions_check = now
-                sp = tx.sessions_payload(now)
-                if sp != last_sessions or now - last_sessions_sent >= SESSIONS_RESEND:
+                cfg = display_settings_payload()
+                if cfg != last_cfg and await session.write_raw(cfg):
+                    last_cfg = cfg
+                sp = tx.sessions_payload(now) if cfg["sess"] else None
+                if sp is not None and (sp != last_sessions
+                                       or now - last_sessions_sent >= SESSIONS_RESEND):
                     if await session.write_raw(sp):
                         last_sessions, last_sessions_sent = sp, now
 

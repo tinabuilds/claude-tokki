@@ -17,6 +17,9 @@ struct UsageData {
     char reset_date[12];     // formatted reset date e.g. "Jul 1" (Enterprise)
     long clock_epoch;        // local wall-clock epoch (s) from daemon; 0 = not provided
     int  clock_fmt;          // 12 or 24 (hour format from daemon); defaults to 24
+    int  credit_used;        // usage credits spent this month, cents; -1 = off
+    int  credit_limit;       // usage credits monthly limit, cents
+    int  fable_pct;          // Fable weekly limit used, 0-100; -1 = no reading
     bool ok;                 // data parse succeeded
     bool valid;              // false until first successful parse
 };

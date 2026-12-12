@@ -1,3 +1,4 @@
+#include "settings.h"
 #include "ui.h"
 #include "splash.h"
 #include <lvgl.h>
@@ -112,8 +113,8 @@ static void compute_layout(const BoardCaps& c) {
         // Large layout — tuned for 480x480 (AMOLED-2.16).
         L.content_y = 100;
         L.ring = true;
-        L.ring_cy = 262;
-        L.ring_d = 316;
+        L.ring_cy = 236;
+        L.ring_d = 380;
         L.usage_panel_h = 150;
         L.usage_panel_gap = 16;
         L.usage_bar_y = 56;
@@ -227,11 +228,21 @@ static lv_obj_t* lbl_spending_status = nullptr;   // "Under pace" / "On pace" / 
 static lv_obj_t* ring_group = nullptr;
 static lv_obj_t* arc_session;
 static lv_obj_t* arc_weekly;
+static lv_obj_t* arc_fable = nullptr;   // purple Fable share on the weekly ring
+static lv_obj_t* bar_fable = nullptr;   // same on the weekly bar
+#define COL_FABLE lv_color_hex(0x9775c7)
+static UsageData last_usage;            // re-rendered when the settings change
+static bool last_usage_set = false;
 static lv_obj_t* lbl_ring_caption;
 static lv_obj_t* lbl_ring_pct;
 static lv_obj_t* lbl_ring_pct_sym;
 static lv_obj_t* lbl_ring_reset;
 static lv_obj_t* lbl_ring_week;
+static lv_obj_t* arc_credit = nullptr;       // usage credits: thin outermost ring
+static lv_obj_t* lbl_ring_credit = nullptr;  // "$36.22 of $40" inside the ring
+static lv_obj_t* panel_credit = nullptr;     // usage credits: third, short bar
+static lv_obj_t* bar_credit = nullptr;
+static lv_obj_t* lbl_credit = nullptr;
 // Pace marks: a short tick on each ring at the share of the window gone by
 static lv_obj_t* arc_session_pace;
 static lv_obj_t* arc_weekly_pace;
@@ -511,29 +522,38 @@ static void build_ring_group(lv_obj_t* parent) {
     lv_obj_add_flag(ring_group, LV_OBJ_FLAG_EVENT_BUBBLE);
 
     arc_weekly  = make_ring_arc(ring_group, L.ring_d, 8);
+    arc_fable   = make_ring_arc(ring_group, L.ring_d, 8);
+    lv_obj_set_style_arc_opa(arc_fable, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(arc_fable, COL_FABLE, LV_PART_INDICATOR);
+    lv_obj_add_flag(arc_fable, LV_OBJ_FLAG_HIDDEN);
     arc_session = make_ring_arc(ring_group, L.ring_d - 44, 26);
+    arc_credit  = make_ring_arc(ring_group, L.ring_d + 34, 6);
+    lv_obj_add_flag(arc_credit, LV_OBJ_FLAG_HIDDEN);
     arc_weekly_pace  = make_pace_tick(ring_group, L.ring_d + 8, 16);
     arc_session_pace = make_pace_tick(ring_group, L.ring_d - 44 + 12, 38);
 
-    lbl_ring_caption = make_ring_label(ring_group, &font_styrene_20, COL_DIM);
+    lbl_ring_caption = make_ring_label(ring_group, &font_styrene_28, COL_DIM);
     lv_label_set_text(lbl_ring_caption, "5-HOUR");
     lv_obj_set_style_text_letter_space(lbl_ring_caption, 3, 0);
-    lv_obj_align(lbl_ring_caption, LV_ALIGN_TOP_MID, 0, L.ring_cy - 102);
+    lv_obj_align(lbl_ring_caption, LV_ALIGN_TOP_MID, 0, L.ring_cy - 104);
 
     lbl_ring_pct = make_ring_label(ring_group, &font_tiempos_120, COL_TEXT);
     lv_label_set_text(lbl_ring_pct, "--");
-    lv_obj_align(lbl_ring_pct, LV_ALIGN_TOP_MID, 0, L.ring_cy - 62);
+    lv_obj_align(lbl_ring_pct, LV_ALIGN_TOP_MID, 0, L.ring_cy - 66);
 
     lbl_ring_pct_sym = make_ring_label(ring_group, &font_styrene_28, COL_DIM);
     lv_label_set_text(lbl_ring_pct_sym, "%");
 
-    lbl_ring_reset = make_ring_label(ring_group, &font_styrene_20, COL_DIM);
-    lv_obj_align(lbl_ring_reset, LV_ALIGN_TOP_MID, 0, L.ring_cy + 46);
+    lbl_ring_reset = make_ring_label(ring_group, &font_styrene_28, COL_DIM);
+    lv_obj_align(lbl_ring_reset, LV_ALIGN_TOP_MID, 0, L.ring_cy + 50);
+
+    lbl_ring_credit = make_ring_label(ring_group, &font_styrene_24, COL_TEXT);
+    lv_obj_add_flag(lbl_ring_credit, LV_OBJ_FLAG_HIDDEN);
 
     // Weekly readout sits in the gap at the bottom of the gauge
-    lbl_ring_week = make_ring_label(ring_group, &font_styrene_24, COL_TEXT);
+    lbl_ring_week = make_ring_label(ring_group, &font_styrene_28, COL_TEXT);
     lv_label_set_recolor(lbl_ring_week, true);
-    lv_obj_align(lbl_ring_week, LV_ALIGN_TOP_MID, 0, L.ring_cy + L.ring_d / 2 - 44);
+    lv_obj_align(lbl_ring_week, LV_ALIGN_TOP_MID, 0, L.ring_cy + L.ring_d / 2 - 40);
 }
 
 static void format_reset_short(int mins, char* buf, size_t len) {
@@ -543,17 +563,56 @@ static void format_reset_short(int mins, char* buf, size_t len) {
     else                   snprintf(buf, len, "%dd %dh", mins / 1440, (mins % 1440) / 60);
 }
 
+static bool ring_shown = false;
+// No "Usage" title on any page: the usage page fills the screen with its
+// gauges and the sessions page has its own heading.
+static void sync_title(void) {
+    if (!lbl_title) return;
+    if (current_screen == SCREEN_SPLASH || current_screen == SCREEN_USAGE || current_screen == SCREEN_SESSIONS)
+        lv_obj_add_flag(lbl_title, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_clear_flag(lbl_title, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void show_ring(bool on) {
     if (!ring_group) return;
+    ring_shown = on;
+    sync_title();
     if (on) {
         lv_obj_clear_flag(ring_group, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(panel_session, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(panel_weekly, LV_OBJ_FLAG_HIDDEN);
+        if (panel_credit) lv_obj_add_flag(panel_credit, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(ring_group, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(panel_session, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(panel_weekly, LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+// Fable's weekly limit is half the weekly limit, so its share grows to the
+// middle of the weekly scale; it never runs past the weekly fill.
+static int fable_extent(const UsageData* data, int w_pct) {
+    if (!settings_get().fable || data->fable_pct < 0) return -1;
+    int f = (data->fable_pct + 1) / 2;
+    return f < w_pct ? f : w_pct;
+}
+
+// Usage credits (extra usage) are shown when the setting is on and the
+// account has them turned on; amounts arrive in cents.
+static bool credit_shown(const UsageData* data) {
+    return settings_get().credits && !data->enterprise &&
+           data->credit_used >= 0 && data->credit_limit > 0;
+}
+
+static int credit_pct(const UsageData* data) {
+    int p = (int)((long)data->credit_used * 100 / data->credit_limit);
+    return p > 100 ? 100 : p;
+}
+
+static void format_money(int cents, char* buf, size_t len) {
+    if (cents % 100 == 0) snprintf(buf, len, "$%d", cents / 100);
+    else                  snprintf(buf, len, "$%d.%02d", cents / 100, cents % 100);
 }
 
 static void update_ring(const UsageData* data) {
@@ -575,21 +634,53 @@ static void update_ring(const UsageData* data) {
     lv_obj_set_style_arc_color(arc_weekly, wc, LV_PART_INDICATOR);
     set_pace_tick(arc_session_pace, s_el);
     set_pace_tick(arc_weekly_pace, w_el);
+    int fx = fable_extent(data, w_pct);
+    if (fx > 0) {
+        lv_arc_set_value(arc_fable, fx);
+        lv_obj_clear_flag(arc_fable, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(arc_fable, LV_OBJ_FLAG_HIDDEN);
+    }
 
+    // With credits on, the middle text moves up to make room for the $ line.
+    bool cred = credit_shown(data);
+    int up = cred ? 14 : 0;
+    lv_obj_align(lbl_ring_caption, LV_ALIGN_TOP_MID, 0, L.ring_cy - 104 - up);
     lv_label_set_text_fmt(lbl_ring_pct, "%d", s_pct);
-    lv_obj_align(lbl_ring_pct, LV_ALIGN_TOP_MID, -8, L.ring_cy - 62);
+    lv_obj_align(lbl_ring_pct, LV_ALIGN_TOP_MID, -8, L.ring_cy - 66 - up);
     lv_obj_align_to(lbl_ring_pct_sym, lbl_ring_pct, LV_ALIGN_OUT_RIGHT_TOP, 4, 14);
+    if (cred) {
+        int cp = credit_pct(data);
+        lv_color_t cc = pct_color((float)cp);
+        lv_arc_set_value(arc_credit, cp);
+        lv_obj_set_style_arc_color(arc_credit, cc, LV_PART_INDICATOR);
+        lv_obj_clear_flag(arc_credit, LV_OBJ_FLAG_HIDDEN);
+        char u[16], l[16];
+        format_money(data->credit_used, u, sizeof(u));
+        format_money(data->credit_limit, l, sizeof(l));
+        lv_label_set_text_fmt(lbl_ring_credit, "%s of %s", u, l);
+        lv_obj_set_style_text_color(lbl_ring_credit, cc, 0);
+        lv_obj_align(lbl_ring_credit, LV_ALIGN_TOP_MID, 0, L.ring_cy + 74);
+        lv_obj_clear_flag(lbl_ring_credit, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(arc_credit, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(lbl_ring_credit, LV_OBJ_FLAG_HIDDEN);
+    }
 
     format_reset_short(data->session_reset_mins, rbuf, sizeof(rbuf));
     snprintf(buf, sizeof(buf), "resets in %s", rbuf);
     lv_label_set_text(lbl_ring_reset, buf);
-    lv_obj_align(lbl_ring_reset, LV_ALIGN_TOP_MID, 0, L.ring_cy + 46);
+    lv_obj_align(lbl_ring_reset, LV_ALIGN_TOP_MID, 0, L.ring_cy + 50 - (cred ? 18 : 0));
 
     format_reset_short(data->weekly_reset_mins, rbuf, sizeof(rbuf));
-    snprintf(buf, sizeof(buf), "#%02x%02x%02x Week %d%%#  #b0aea5 %s#",
-             wc.red, wc.green, wc.blue, w_pct, rbuf);
+    if (fx >= 0)
+        snprintf(buf, sizeof(buf), "#%02x%02x%02x Week %d%%#  #9775c7 Fable %d%%#",
+                 wc.red, wc.green, wc.blue, w_pct, data->fable_pct);
+    else
+        snprintf(buf, sizeof(buf), "#%02x%02x%02x Week %d%%#  #b0aea5 %s#",
+                 wc.red, wc.green, wc.blue, w_pct, rbuf);
     lv_label_set_text(lbl_ring_week, buf);
-    lv_obj_align(lbl_ring_week, LV_ALIGN_TOP_MID, 0, L.ring_cy + L.ring_d / 2 - 44);
+    lv_obj_align(lbl_ring_week, LV_ALIGN_TOP_MID, 0, L.ring_cy + L.ring_d / 2 - 40);
 }
 
 // Pairing hint — shown when disconnected so the screen isn't empty and the
@@ -706,6 +797,31 @@ static void init_usage_screen(lv_obj_t* scr) {
                      &bar_weekly, &lbl_weekly_reset);
     // Recolor enabled so enterprise period box can color pace and reset separately
     lv_label_set_recolor(lbl_weekly_reset, true);
+
+    // Fable strip: drawn over the left end of the weekly fill
+    bar_fable = lv_obj_create(panel_weekly);
+    lv_obj_set_pos(bar_fable, 0, L.usage_bar_y);
+    lv_obj_set_size(bar_fable, 0, L.bar_h);
+    lv_obj_set_style_bg_color(bar_fable, COL_FABLE, 0);
+    lv_obj_set_style_bg_opa(bar_fable, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(bar_fable, 0, 0);
+    lv_obj_set_style_radius(bar_fable, 6, 0);
+    lv_obj_set_style_pad_all(bar_fable, 0, 0);
+    lv_obj_clear_flag(bar_fable, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    lv_obj_add_flag(bar_fable, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(bar_fable, LV_OBJ_FLAG_HIDDEN);
+
+    // Usage credits: one short row under the two panels (480x480 only)
+    if (L.ring) {
+        panel_credit = make_panel(usage_group, L.margin, 0, L.content_w, 52);
+        lbl_credit = lv_label_create(panel_credit);
+        lv_label_set_recolor(lbl_credit, true);
+        lv_obj_set_style_text_font(lbl_credit, &font_styrene_24, 0);
+        lv_obj_set_style_text_color(lbl_credit, COL_TEXT, 0);
+        lv_obj_set_pos(lbl_credit, 0, 0);
+        bar_credit = make_bar(panel_credit, 0, 4, 100, 20);
+        lv_obj_add_flag(panel_credit, LV_OBJ_FLAG_HIDDEN);
+    }
 
     if (L.ring) {
         build_ring_group(usage_group);
@@ -1194,6 +1310,9 @@ void ui_init(void) {
     lv_obj_add_event_cb(scr, gesture_cb, LV_EVENT_GESTURE, NULL);
 }
 
+static void render_usage(const UsageData* data);
+static void layout_bars(const UsageData* data);
+
 void ui_update(const UsageData* data) {
     if (!data->valid) return;
     data_ok = data->ok;
@@ -1211,9 +1330,18 @@ void ui_update(const UsageData* data) {
         lv_label_set_text(lbl_title, "Usage");
     }
 
+    last_usage = *data;
+    last_usage_set = true;
+    render_usage(data);
+}
+
+// Draw the numbers in the chosen style (ring or bars). Separate from
+// ui_update so a settings change can redraw without counting as fresh data.
+static void render_usage(const UsageData* data) {
     if (L.ring) {
-        show_ring(!data->enterprise);
-        if (!data->enterprise) { update_ring(data); return; }
+        bool r = settings_get().ring && !data->enterprise;
+        show_ring(r);
+        if (r) { update_ring(data); return; }
     }
 
     int s_pct = (int)(data->session_pct + 0.5f);
@@ -1274,14 +1402,68 @@ void ui_update(const UsageData* data) {
         snprintf(buf, sizeof(buf), "#%s %s# - #faf9f5 Resets %s#",
                  pace_hex, pace_text, data->reset_date);
         lv_label_set_text(lbl_weekly_reset, buf);
+        if (bar_fable) lv_obj_add_flag(bar_fable, LV_OBJ_FLAG_HIDDEN);
     } else {
         int w_pct = (int)(data->weekly_pct + 0.5f);
         lv_label_set_text_fmt(lbl_weekly_pct, "%d%%", w_pct);
         lv_bar_set_value(bar_weekly, w_pct, LV_ANIM_ON);
         lv_obj_set_style_bg_color(bar_weekly, pct_color(data->weekly_pct), LV_PART_INDICATOR);
         format_reset_time(data->weekly_reset_mins, buf, sizeof(buf));
-        lv_label_set_text(lbl_weekly_reset, buf);
+        int fx = fable_extent(data, w_pct);
+        if (fx >= 0) {
+            char fb[64];
+            snprintf(fb, sizeof(fb), "%s  #9775c7 Fable %d%%#", buf, data->fable_pct);
+            lv_label_set_text(lbl_weekly_reset, fb);
+        } else {
+            lv_label_set_text(lbl_weekly_reset, buf);
+        }
+        int bw = (L.content_w - 2 * L.panel_pad_x) * (fx > 0 ? fx : 0) / 100;
+        if (bar_fable && bw >= 12) {    // wider than the rounded ends
+            lv_obj_set_width(bar_fable, bw);
+            lv_obj_clear_flag(bar_fable, LV_OBJ_FLAG_HIDDEN);
+        } else if (bar_fable) {
+            lv_obj_add_flag(bar_fable, LV_OBJ_FLAG_HIDDEN);
+        }
     }
+    layout_bars(data);
+}
+
+// Two tall panels, or (credits on) two slightly shorter ones plus the short
+// credits row, all above the status line.
+static void layout_bars(const UsageData* data) {
+    if (!panel_credit) return;
+    bool cred = credit_shown(data);
+    int y0  = cred ? 88  : L.content_y;
+    int h   = cred ? 132 : L.usage_panel_h;
+    int gap = cred ? 8   : L.usage_panel_gap;
+    int by  = cred ? 50  : L.usage_bar_y;
+    int ry  = cred ? 80  : L.usage_reset_y;
+    lv_obj_set_y(panel_session, y0);
+    lv_obj_set_height(panel_session, h);
+    lv_obj_set_y(panel_weekly, y0 + h + gap);
+    lv_obj_set_height(panel_weekly, h);
+    lv_obj_set_y(bar_session, by);
+    lv_obj_set_y(bar_weekly, by);
+    lv_obj_set_y(bar_fable, by);
+    lv_obj_set_y(lbl_session_reset, ry);
+    lv_obj_set_y(lbl_weekly_reset, ry);
+    if (!cred) { lv_obj_add_flag(panel_credit, LV_OBJ_FLAG_HIDDEN); return; }
+
+    lv_obj_set_y(panel_credit, y0 + 2 * (h + gap));
+    lv_obj_clear_flag(panel_credit, LV_OBJ_FLAG_HIDDEN);
+    int cp = credit_pct(data);
+    char u[16], l[16], buf[64];
+    format_money(data->credit_used, u, sizeof(u));
+    format_money(data->credit_limit, l, sizeof(l));
+    snprintf(buf, sizeof(buf), "#b0aea5 Credits#  %s / %s", u, l);
+    lv_label_set_text(lbl_credit, buf);
+    lv_obj_update_layout(panel_credit);
+    int inner = L.content_w - 2 * L.panel_pad_x;
+    int x = lv_obj_get_width(lbl_credit) + 16;
+    lv_obj_set_pos(bar_credit, x, 6);
+    lv_obj_set_width(bar_credit, inner - x);
+    lv_bar_set_value(bar_credit, cp, LV_ANIM_ON);
+    lv_obj_set_style_bg_color(bar_credit, pct_color((float)cp), LV_PART_INDICATOR);
 }
 
 // Pick the usage-view sub-screen: pairing hint (BLE down), the idle "Zzz" screen
@@ -1389,15 +1571,17 @@ static void gesture_cb(lv_event_t* e) {
     (void)e;
     lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
     if (dir != LV_DIR_LEFT && dir != LV_DIR_RIGHT) return;
-    static const screen_t order[] = { SCREEN_USAGE, SCREEN_SESSIONS, SCREEN_SPLASH };
-    const int n = sessions_container ? 3 : 2;
+    // The pages the settings leave on, in swipe order
+    screen_t order[3];
+    int n = 0;
+    order[n++] = SCREEN_USAGE;
+    if (sessions_container && settings_get().sessions) order[n++] = SCREEN_SESSIONS;
+    if (settings_get().clawd) order[n++] = SCREEN_SPLASH;
+    if (n == 1) return;   // only the usage page: nothing to swipe to
     int i = 0;
-    for (int k = 0; k < 3; k++) if (order[k] == current_screen) i = k;
-    if (!sessions_container && i == 2) i = 1;
+    for (int k = 0; k < n; k++) if (order[k] == current_screen) i = k;
     int step = dir == LV_DIR_LEFT ? 1 : n - 1;
-    screen_t next = order[(i + step) % n];
-    if (!sessions_container && next == SCREEN_SESSIONS) next = SCREEN_SPLASH;
-    ui_show_screen(next);
+    ui_show_screen(order[(i + step) % n]);
     lv_indev_wait_release(lv_indev_active());   // the release after a swipe is not a tap
 }
 
@@ -1419,10 +1603,8 @@ void ui_show_screen(screen_t screen) {
         break;
     default: break;
     }
-    if (screen == SCREEN_SPLASH) lv_obj_add_flag(lbl_title, LV_OBJ_FLAG_HIDDEN);
-    else                         lv_obj_clear_flag(lbl_title, LV_OBJ_FLAG_HIDDEN);
 
-    splash_mascot_set_visible(screen == SCREEN_USAGE);
+    splash_mascot_set_visible(screen == SCREEN_USAGE && settings_get().clawd);
     if (logo_img) {
         if (screen != SCREEN_USAGE) lv_obj_add_flag(logo_img, LV_OBJ_FLAG_HIDDEN);
         else                         lv_obj_clear_flag(logo_img, LV_OBJ_FLAG_HIDDEN);
@@ -1430,6 +1612,7 @@ void ui_show_screen(screen_t screen) {
 
     if (screen != SCREEN_SPLASH) prev_non_splash_screen = screen;
     current_screen = screen;
+    sync_title();
     screen_shown_ms = lv_tick_get();
     apply_battery_visibility();
 }
@@ -1473,4 +1656,14 @@ void ui_update_battery(int percent, bool charging, bool usb_power) {
     }
     lv_image_set_src(battery_img, &battery_dscs[idx]);
     apply_battery_visibility();
+}
+
+void ui_apply_settings(void) {
+    const TokkiSettings& st = settings_get();
+    if ((current_screen == SCREEN_SPLASH && !st.clawd) ||
+        (current_screen == SCREEN_SESSIONS && !st.sessions))
+        ui_show_screen(SCREEN_USAGE);
+    else
+        ui_show_screen(current_screen);   // re-applies the mascot's visibility
+    if (last_usage_set) render_usage(&last_usage);
 }

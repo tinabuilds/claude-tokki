@@ -13,6 +13,8 @@ enum screen_t {
 
 void ui_init(void);
 void ui_update(const UsageData* data);
+// Redraw after the settings (settings.h) changed: style, pages, Fable strip.
+void ui_apply_settings(void);
 void ui_tick_anim(void);
 void ui_show_screen(screen_t screen);
 void ui_toggle_splash(void);

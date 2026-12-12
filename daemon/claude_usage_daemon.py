@@ -394,8 +394,9 @@ def display_settings_payload() -> dict:
         fable      = on | off         purple Fable strip on the weekly meter
         credits    = on | off         usage credits (extra usage) meter
         brightness = 1 | 2 | 3 | 4    dim .. full (3 = the factory level)
+        awake      = on | off         screen stays on while plugged in (off: sleeps after 1 min)
 
-    Unset keys keep the board as it ships: ring, everything on, brightness 3.
+    Unset keys keep the board as it ships: ring, everything on, brightness 3, awake when plugged in.
     """
     on = lambda k: 0 if read_value_setting(k, ("on", "off"), "on") == "off" else 1
     return {
@@ -406,6 +407,7 @@ def display_settings_payload() -> dict:
         "fable": on("fable"),
         "cred": on("credits"),
         "brt": int(read_value_setting("brightness", ("1", "2", "3", "4"), "3")),
+        "awk": on("awake"),
     }
 
 

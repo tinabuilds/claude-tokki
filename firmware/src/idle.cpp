@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include "idle.h"
 #include "idle_cfg.h"
+#include "settings.h"
 #include "hal/display_hal.h"
 #include "hal/power_hal.h"
 
@@ -78,9 +79,10 @@ bool idle_is_asleep(void) {
 void idle_tick(void) {
     uint32_t now = millis();
 
-    // While on USB power (if configured), don't sleep — and wake from sleep
+    // While on USB power (if configured, and the buyer's "awake when plugged
+    // in" setting is on), don't sleep — and wake from sleep
     // when power comes back. Treats USB-in as continuous activity.
-    if (!IDLE_SLEEP_WHEN_CHARGING && power_hal_is_vbus_in()) {
+    if (!IDLE_SLEEP_WHEN_CHARGING && settings_get().awake && power_hal_is_vbus_in()) {
         last_activity_ms = now;
         if (state == STATE_ASLEEP || state == STATE_FADING_OUT) {
             begin_fade(awake_brightness, now);

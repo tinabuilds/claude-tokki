@@ -189,6 +189,7 @@ static void compute_layout(const BoardCaps& c) {
 
 // Anthropic brand palette — design tokens live in theme.h
 #include "theme.h"
+#include "wifi.h"
 #define COL_BG        THEME_BG
 #define COL_PANEL     THEME_PANEL
 #define COL_TEXT      THEME_TEXT
@@ -855,7 +856,7 @@ static lv_obj_t* lbl_voice;
 static lv_obj_t* lbl_voice_hint;
 
 static void voice_toggle_or_hint(void) {
-    if (!voice_toggle()) ui_voice_hint();
+    if (!voice_toggle() && wifi_connected()) ui_voice_hint();   // no Wi-Fi: no hint
 }
 
 static void voice_longpress_cb(lv_event_t* e) {

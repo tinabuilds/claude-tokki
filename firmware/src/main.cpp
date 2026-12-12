@@ -366,7 +366,7 @@ static void pair_tick(void) {
         if (ble_get_state() == BLE_STATE_CONNECTED) {
             Serial.println("PWR long-press while connected: mic key, bond kept");
             idle_note_activity();
-            if (!voice_toggle()) ui_voice_hint();
+            if (!voice_toggle() && wifi_connected()) ui_voice_hint();   // no Wi-Fi (buyer boards): the press just wakes the screen
             return;
         }
         pair_state = PAIR_PENDING;
@@ -448,7 +448,7 @@ void loop() {
         if (power_hal_pwr_pressed()) {
             Serial.println("key: PWR");
             idle_note_activity();
-            if (!voice_toggle()) ui_voice_hint();
+            if (!voice_toggle() && wifi_connected()) ui_voice_hint();   // no Wi-Fi (buyer boards): the press just wakes the screen
         }
 
         pair_tick();

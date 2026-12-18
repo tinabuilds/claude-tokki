@@ -1191,7 +1191,7 @@ static void card_notice(const char* kicker, const char* title, const char* body)
 
 void ui_voice_hint(void) {
     if (perm_active || !card_layer) return;
-    card_notice("HI CLAUDE", "Not listening", "Start hiclaude.py serve on the Mac");
+    card_notice("VOICE", "Not listening", "Turn on voice in Tokki setup on your Mac");
 }
 
 void ui_show_alert(const char* message) {

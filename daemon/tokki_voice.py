@@ -25,6 +25,7 @@ import queue
 import re
 import shutil
 import socket
+import resource
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,13 @@ import threading
 import time
 import wave
 from pathlib import Path
+
+# launchd gives an agent 256 file descriptors; the /24 scan opens ~253 sockets at once
+try:
+    _soft, _hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(4096, _hard), _hard))
+except (ValueError, OSError):
+    pass
 
 HOME = Path.home()
 CONFIG_FILE = HOME / ".config" / "claude-usage-monitor" / "config"
@@ -239,7 +247,10 @@ class Board:
             ip = f"{net}.{i}"
             if ip == me:
                 continue
-            c = socket.socket()
+            try:
+                c = socket.socket()
+            except OSError:          # out of file descriptors: scan what we have
+                break
             c.setblocking(False)
             c.connect_ex((ip, BOARD_PORT))
             pending[c] = ip
@@ -281,7 +292,11 @@ class Board:
     def _run(self):
         wait = 5
         while True:
-            s = self._connect()
+            try:
+                s = self._connect()
+            except Exception as e:  # noqa: BLE001 — the connect loop must never die
+                print(f"[board] {e!r}", flush=True)
+                s = None
             if s is None:
                 time.sleep(wait)
                 wait = min(wait * 2, 60)

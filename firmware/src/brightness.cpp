@@ -37,3 +37,14 @@ void brightness_cycle(void) {
 uint8_t brightness_get(void) {
     return LEVELS[cur_idx];
 }
+
+void brightness_set_level(uint8_t idx) {
+    if (idx >= LEVELS_COUNT || idx == cur_idx) return;
+    cur_idx = idx;
+    Preferences prefs;
+    prefs.begin("clawdmeter", false);
+    prefs.putUChar("brt_idx", cur_idx);
+    prefs.end();
+    idle_set_awake_brightness(LEVELS[cur_idx]);
+    Serial.printf("Brightness set: level=%u (idx=%u)\n", LEVELS[cur_idx], cur_idx);
+}

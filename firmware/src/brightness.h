@@ -8,3 +8,4 @@
 void    brightness_init(void);    // load saved level from NVS and apply
 void    brightness_cycle(void);   // advance to next level, save, apply
 uint8_t brightness_get(void);     // current PWM level (0..255)
+void    brightness_set_level(uint8_t idx);  // 0..3, saved; no-op when unchanged

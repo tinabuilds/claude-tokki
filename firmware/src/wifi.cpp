@@ -36,6 +36,12 @@ bool wifi_config_cmd(const char* json) {
     p.putString("pass", doc["pass"] | "");
     p.end();
     Serial.printf("wifi: config saved (ssid=%s)\n", doc["ssid"].as<const char*>());   // never echo the password
-    join();
+    // Restart instead of join(): starting Wi-Fi for the first time while BLE and
+    // the UI are running froze a fresh board (12-18, needed a power cycle), while
+    // the same settings join fine at boot. tokki_wifi.py waits through the restart.
+    Serial.println("wifi: restarting to join");
+    Serial.flush();
+    delay(200);
+    ESP.restart();
     return true;
 }

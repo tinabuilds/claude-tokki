@@ -11,12 +11,16 @@
 #include "es7210.h"
 
 // Wire protocol, both directions: [type:1][len:3, little-endian][payload]
-//   board → Mac  'G'          toggle (long-press, or a tap on the overlay)
+//   board → Mac  'I' [ver]    sent on connect; ver 2 = takes 'p' and buffers speech
+//                'G'          toggle (long-press, or a tap on the overlay)
 //                'A' pcm      mic, 16-bit mono at the bus rate (44.1 kHz)
 //   Mac → board  'M' / 'm'    mic on / off
 //                'S' [view]   overlay: voice_view_t
-//                'P' pcm      speech, 16-bit mono 44.1 kHz; the Mac paces it at
-//                             ~real time so 'Q' lands within a fraction of a second
+//                'P' pcm      speech, 16-bit mono 44.1 kHz
+//                'p' pcm      speech, 16-bit mono 22.05 kHz (half the Wi-Fi traffic;
+//                             upsampled here). Sent only after the board's 'I'.
+//                             Both go into a ~4 s jitter buffer: the Mac stays about
+//                             a second ahead, and 'Q' empties the buffer at once.
 //                'Q'          stop talking now (drop what's buffered)
 //                'B' [id]     short tone: 1 listening, 2 got it, 3 conversation over
 //                'V' [0-100]  speech volume (sent on connect; the chime keeps its own)
@@ -29,6 +33,15 @@ static const int      RATE      = 44100;  // the chime engine's bus rate
 static const size_t   MIC_FRAMES = 1024;  // ~23 ms per 'A' frame
 static const size_t   MAX_PLAY  = 8192;   // largest 'P' payload we accept (bytes, mono)
 static const uint32_t AMP_IDLE_MS = 400;  // amp off after this long without speech
+// Speech jitter buffer. With BLE on, Wi-Fi runs in modem sleep and delivers in
+// bursts; with only the TCP window (~65 ms) between it and the speaker, speech
+// stuttered and crackled (12-18). Playback waits for PREBUF, and on a dry spell
+// writes silence: an I2S TX DMA left alone replays its last buffers (the crackle).
+static const size_t   RING      = RATE * 4;       // samples, mono 44.1 kHz (~350 KB PSRAM)
+static const size_t   PREBUF    = RATE * 3 / 10;  // start after 0.3 s queued...
+static const uint32_t PUSH_GAP_MS = 150;          // ...or once the Mac pauses (short replies)
+static const size_t   CHUNK     = 512;            // samples per I2S write (~12 ms)
+static const uint8_t  PROTO_VER = 2;
 
 static WiFiServer server(PORT);
 static WiFiClient mac;
@@ -45,6 +58,13 @@ static int16_t* play_st;
 static uint8_t  speech_vol = 75;  // 0 dB on the ES8311; the chime's 65 was too quiet for speech
 static bool     amp_is_on = false;
 static uint32_t last_play_ms = 0;
+
+static int16_t* ring;
+static volatile uint32_t ring_wr = 0, ring_rd = 0;   // free-running sample counters
+static volatile uint32_t last_push_ms = 0;
+static volatile bool     flush_req = false;
+static int16_t           up_prev = 0;                // last 22.05k sample, for upsampling
+static int16_t*          play_out;                   // play task's own stereo chunk (tones use play_st)
 
 static void send_frame(char type, const void* data, size_t len) {
     uint8_t h[4] = { (uint8_t)type, (uint8_t)len, (uint8_t)(len >> 8), (uint8_t)(len >> 16) };
@@ -104,6 +124,57 @@ static bool read_exact(uint8_t* dst, size_t n) {
     return true;
 }
 
+// Producer (voice task): append mono 44.1k samples, waiting for room if the Mac
+// got too far ahead. False if the Mac went away while waiting.
+static bool ring_push(const int16_t* s, size_t n) {
+    while (n) {
+        uint32_t space = RING - (ring_wr - ring_rd);
+        if (!space) {
+            if (!mac.connected()) return false;
+            vTaskDelay(pdMS_TO_TICKS(5));
+            continue;
+        }
+        size_t k = n < space ? n : space;
+        for (size_t i = 0; i < k; i++) ring[(ring_wr + i) % RING] = s[i];
+        ring_wr += k;
+        s += k; n -= k;
+        last_push_ms = millis();
+    }
+    return true;
+}
+
+// Consumer: one task owns the speaker while speech plays.
+static void play_task(void*) {
+    bool running = false;
+    for (;;) {
+        if (flush_req) { ring_rd = ring_wr; flush_req = false; running = false; }
+        uint32_t avail = ring_wr - ring_rd;
+        if (!running && avail && (avail >= PREBUF || millis() - last_push_ms > PUSH_GAP_MS)) running = true;
+        if (running && !avail) running = false;            // dry: wait for PREBUF again
+        I2SClass* i2s = chime_i2s();
+        if (running && i2s) {
+            size_t n = avail < CHUNK ? avail : CHUNK;
+            for (size_t i = 0; i < n; i++) play_out[2 * i] = play_out[2 * i + 1] = ring[(ring_rd + i) % RING];
+            chime_lock();
+            chime_volume(speech_vol);
+            amp(true);
+            i2s->write((uint8_t*)play_out, n * 4);
+            chime_unlock();
+            ring_rd += n;
+            last_play_ms = millis();
+        } else if (amp_is_on && i2s) {
+            // Keep the DMA fed with silence until the amp goes off (no replayed scraps).
+            memset(play_out, 0, CHUNK * 4);
+            chime_lock();
+            i2s->write((uint8_t*)play_out, CHUNK * 4);
+            if (millis() - last_play_ms > AMP_IDLE_MS) amp(false);
+            chime_unlock();
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+}
+
 static bool handle_frame(void) {
     uint8_t h[4];
     if (!read_exact(h, 4)) return false;
@@ -112,8 +183,19 @@ static bool handle_frame(void) {
     case 'P':
         if (len > MAX_PLAY || (len & 1)) break;
         if (!read_exact((uint8_t*)play_mono, len)) return false;
-        play_mono_pcm(play_mono, len / 2);
-        return true;
+        return ring_push(play_mono, len / 2);
+    case 'p': {                                            // 22.05 kHz → 44.1 kHz
+        if (len > MAX_PLAY / 2 || (len & 1)) break;
+        int16_t* half = play_mono + MAX_PLAY / 4;          // upper half of play_mono as input
+        if (!read_exact((uint8_t*)half, len)) return false;
+        size_t n = len / 2;
+        for (size_t i = 0; i < n; i++) {
+            play_mono[2 * i]     = (int16_t)(((int32_t)up_prev + half[i]) / 2);
+            play_mono[2 * i + 1] = half[i];
+            up_prev = half[i];
+        }
+        return ring_push(play_mono, n * 2);
+    }
     case 'S': case 'B': case 'V': {
         uint8_t v;
         if (len != 1) break;
@@ -125,7 +207,7 @@ static bool handle_frame(void) {
     }
     case 'M': mic_on = true;  if (!len) return true; break;
     case 'm': mic_on = false; if (!len) return true; break;
-    case 'Q': amp(false);     if (!len) return true; break;   // nothing is queued past the DMA
+    case 'Q': flush_req = true; if (!len) return true; break;   // play task empties the buffer
     }
     // Unknown or malformed: skip the payload so the stream stays aligned.
     uint8_t junk[64];
@@ -138,6 +220,7 @@ static bool handle_frame(void) {
 }
 
 static void drop_mac(void) {
+    flush_req = true;
     mac.stop();
     connected = false;
     mic_on = false;
@@ -168,6 +251,8 @@ static void voice_task(void*) {
             mac = server.accept();
             mac.setNoDelay(true);
             connected = true;
+            up_prev = 0;
+            send_frame('I', &PROTO_VER, 1);
             Serial.println("voice: hiclaude attached");
         }
         if (connected && !mac.connected()) {
@@ -183,7 +268,6 @@ static void voice_task(void*) {
             if (!handle_frame()) drop_mac();
         } while (connected);
         if (!connected) continue;
-        if (amp_is_on && millis() - last_play_ms > AMP_IDLE_MS) amp(false);
 
         I2SClass* i2s = chime_i2s();
         if (mic_on && i2s) {
@@ -229,8 +313,11 @@ void voice_init(void) {
     send_buf  = (int16_t*)heap_caps_malloc(4 + MIC_FRAMES * 2, caps);
     play_mono = (int16_t*)heap_caps_malloc(MAX_PLAY, caps);
     play_st   = (int16_t*)heap_caps_malloc(MAX_PLAY * 2, caps);
-    if (!mic_buf || !send_buf || !play_mono || !play_st) { Serial.println("voice: out of PSRAM"); return; }
+    ring      = (int16_t*)heap_caps_malloc(RING * 2, caps);
+    play_out  = (int16_t*)heap_caps_malloc(CHUNK * 4, caps);
+    if (!mic_buf || !send_buf || !play_mono || !play_st || !ring || !play_out) { Serial.println("voice: out of PSRAM"); return; }
     xTaskCreatePinnedToCore(voice_task, "voice", 6144, nullptr, 1, nullptr, 0);
+    xTaskCreatePinnedToCore(play_task, "voice_play", 3072, nullptr, 2, nullptr, 0);
 }
 
 bool voice_connected(void) { return connected; }

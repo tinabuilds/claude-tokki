@@ -9,13 +9,7 @@ screen), ask, and the answer is read out loud.
 The board only listens and plays. Everything else runs here, on this Mac:
     board mic (Wi-Fi) → silero VAD (stops 1 s after you stop) → SenseVoice
     (local speech-to-text, English / Chinese / Japanese / Korean / Cantonese)
-    → a warm `claude -p` (your own Claude plan) → macOS `say` → speaker
-
-Where the answer is played (config key `voice_out`):
-    mac    (default) whatever this Mac is playing sound through right now:
-           a Bluetooth / AirPlay speaker if one is connected, else the Mac's own.
-           The Tokki's speaker is small, so this sounds a lot better.
-    board  the Tokki's own speaker (for a Tokki in a room the Mac can't be heard from)
+    → a warm `claude -p` (your own Claude plan) → macOS `say` → the Tokki's speaker
 
 Claude gets no tools: anyone in the room can talk to the Tokki, so it can't
 read files, run commands or send anything. Each question uses the owner's
@@ -64,8 +58,6 @@ BOARD_VAD_GAIN = 10       # the board mic is quiet even at max gain; amplify for
 BOARD_LEAD_OLD = 0.3      # old firmware plays straight from the network: stay close
 BOARD_LEAD = 1.0          # firmware v2 buffers ~4 s and 'Q' empties it, so run well ahead
 BOARD_RATE_V2 = 22050     # firmware v2 takes 'p' frames at half rate: half the Wi-Fi traffic
-MAC_RATE = 24000
-SPEAKER_WAKE = 0.3        # Bluetooth speakers swallow the first bit after a nap: pad with silence
 TONES = {"listen": 1, "got": 2, "done": 3}
 HIDDEN, LISTENING, THINKING, SPEAKING = 0, 1, 2, 3   # firmware voice_view_t
 
@@ -114,18 +106,6 @@ def find_claude():
     return shutil.which("claude", path=path)
 
 
-def mac_silent():
-    """True when the Mac's output is muted or at volume 0: playing there would
-    look like the Tokki ignoring you, so the board speaks instead."""
-    try:
-        out = subprocess.run(["osascript", "-e", "set v to get volume settings",
-                              "-e", "(output muted of v as text) & \" \" & (output volume of v as text)"],
-                             capture_output=True, text=True, timeout=3).stdout.split()
-        return out[0] == "true" or out[1] in ("0", "missing")
-    except Exception:  # noqa: BLE001 — can't tell: assume it's audible
-        return False
-
-
 def is_english(s):
     letters = sum(c.isascii() and c.isalpha() for c in s)
     cjk = sum("一" <= c <= "鿿" for c in s)
@@ -170,12 +150,6 @@ def say_pcm(s, rate):
         subprocess.run(cmd + [s], check=True, capture_output=True, timeout=30)
         with wave.open(f.name) as w:
             return w.readframes(w.getnframes())
-
-
-def resample(x, src, dst):
-    import numpy as np
-    t = np.arange(int(len(x) * dst / src)) * (src / dst)
-    return np.interp(t, np.arange(len(x)), x).astype(np.int16)
 
 
 def downsample_16k(x, sr=BOARD_RATE):
@@ -368,77 +342,6 @@ class Board:
             time.sleep(0.02)
         if os.environ.get("TOKKI_VOICE_DEBUG"):
             print(f"[board] sent {sent:.2f}s of audio in {time.time() - t0:.2f}s", flush=True)
-
-
-class MacSpeaker:
-    """Plays on whatever output this Mac is using right now. The overlay and the
-    tones stay on the board. If playback fails mid-answer (speaker switched off),
-    the rest goes to the board's speaker."""
-    rate = MAC_RATE
-
-    def __init__(self, board):
-        import sounddevice as sd
-        # PortAudio fixes its device list at start-up: restart it so a speaker
-        # connected since then is seen. Only called between conversations.
-        with contextlib.suppress(Exception):
-            sd._terminate()
-            sd._initialize()
-        self.board = board
-        self.name = sd.query_devices(kind="output")["name"]
-        self.wake = "MacBook" not in self.name and "Mac mini" not in self.name and "iMac" not in self.name
-        self.idle_since = 0.0
-        self.dead = False
-        self.warm = None
-
-    def view(self, v):
-        self.board.view(v)
-
-    def warm_up(self):
-        """Open the output while the person is still talking: the first open after
-        a long idle can take seconds (4.6 s on Bluetooth headphones), later ones don't."""
-        import numpy as np
-        import sounddevice as sd
-
-        def run():
-            with contextlib.suppress(Exception):
-                sd.play(np.zeros(self.rate // 10, np.int16), self.rate)
-                sd.wait()
-        self.warm = threading.Thread(target=run, daemon=True)
-        self.warm.start()
-
-    def halt(self):
-        import sounddevice as sd
-        sd.stop()
-        if self.dead:
-            self.board.halt()
-
-    def play(self, pcm, alive):
-        import numpy as np
-        import sounddevice as sd
-        x = np.frombuffer(pcm, dtype=np.int16)
-        if self.warm:
-            self.warm.join()
-            self.warm = None
-        if not self.dead:
-            self.view(SPEAKING)
-            if self.wake and time.time() - self.idle_since > 3:
-                x = np.concatenate([np.zeros(int(self.rate * SPEAKER_WAKE), np.int16), x])
-            try:
-                sd.play(x, self.rate)
-                end = time.time() + len(x) / self.rate + 1
-                while alive() and time.time() < end and sd.get_stream().active:
-                    time.sleep(0.02)
-                if not alive():
-                    sd.stop()
-                return
-            except Exception as e:  # noqa: BLE001 — a lost speaker mustn't mute the answer
-                print(f"[mouth] {self.name} failed, using the Tokki's speaker: {e}", flush=True)
-                self.dead = True
-                x = np.frombuffer(pcm, dtype=np.int16)
-            finally:
-                self.idle_since = time.time()
-        r = self.board.rate
-        self.board.play(resample(x, self.rate, r).tobytes(), alive, r)
 
 
 # ── Brain: one warm `claude -p` ──────────────────────────────────
@@ -714,7 +617,6 @@ class Ears:
 class Server:
     def __init__(self):
         cfg = config()
-        self.out_pref = os.environ.get("TOKKI_VOICE_OUT") or cfg.get("voice_out", "mac")
         try:
             vol = max(0, min(100, int(cfg.get("voice_volume", "75"))))
         except ValueError:
@@ -735,17 +637,7 @@ class Server:
             if not self.board.up:
                 return "board not connected"
             self.state = "rec"
-            spk = None
-            if self.out_pref != "board" and mac_silent():
-                print("[mouth] the Mac is muted: using the Tokki's speaker", flush=True)
-            elif self.out_pref != "board":
-                try:
-                    spk = MacSpeaker(self.board)
-                    print(f"[mouth] playing on {spk.name}", flush=True)
-                    spk.warm_up()
-                except Exception as e:  # noqa: BLE001 — no Mac output → use the board
-                    print(f"[mouth] no Mac output, using the Tokki's speaker: {e}", flush=True)
-            self.mouth.out = spk or self.board
+            self.mouth.out = self.board
             self.stop_rec.clear()
             threading.Thread(target=self.conversation, daemon=True).start()
             return "listening"
@@ -767,7 +659,7 @@ class Server:
             self.board.view(HIDDEN)
 
     def turn(self):
-        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "out": getattr(self.mouth.out, "name", "board")}
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S")}
         try:
             self.board.tone("listen")
             t = time.time()
@@ -859,7 +751,7 @@ class Server:
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(str(SOCK))
         srv.listen(4)
-        print(f"Tokki voice ready (answers play on: {self.out_pref})", flush=True)
+        print("Tokki voice ready", flush=True)
         while True:
             conn, _ = srv.accept()
             threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
@@ -874,7 +766,7 @@ class Server:
                     reply = "busy or board not connected"
                 else:
                     self.state = "busy"
-                    self.mouth.out = self.board if self.out_pref == "board" else MacSpeaker(self.board)
+                    self.mouth.out = self.board
                     try:
                         reply = self.think(cmd[4:], time.time(), {}) or ""
                     finally:

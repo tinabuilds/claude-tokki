@@ -4,7 +4,7 @@
 #
 #   /bin/bash -c "$(curl -fsSL <raw url>/tools/tokki-setup.sh)" - \
 #       --style ring --clawd on --sessions on --fable on --credits on --clock off --keys on --brightness 3 --awake on \
-#       --voice on --voice-out mac
+#       --voice on
 #
 # Run again with other flags to change settings: the helper picks them up in
 # a few seconds. --uninstall removes everything this script added.
@@ -46,7 +46,7 @@ SV_URL="https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yu
 VAD_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
 DRY="${TOKKI_DRY_RUN:-}"
 
-STYLE=ring CLAWD=on SESSIONS=on FABLE=on CREDITS=on CLOCK=off KEYS=on BRIGHTNESS=3 AWAKE=on VOICE=off VOICE_OUT=mac UNINSTALL=
+STYLE=ring CLAWD=on SESSIONS=on FABLE=on CREDITS=on CLOCK=off KEYS=on BRIGHTNESS=3 AWAKE=on VOICE=off UNINSTALL=
 say()  { printf '  %s\n' "$*"; }
 step() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 die()  { printf '\n\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
@@ -65,7 +65,6 @@ while [ $# -gt 0 ]; do
         --keys)       KEYS="${2:-}"; onoff keys "$KEYS"; shift ;;
         --awake)      AWAKE="${2:-}"; onoff awake "$AWAKE"; shift ;;
         --voice)      VOICE="${2:-}"; onoff voice "$VOICE"; shift ;;
-        --voice-out)  VOICE_OUT="${2:-}"; case "$VOICE_OUT" in mac|board) ;; *) die "--voice-out takes mac or board";; esac; shift ;;
         --brightness) BRIGHTNESS="${2:-}"; case "$BRIGHTNESS" in 1|2|3|4) ;; *) die "--brightness takes 1 to 4";; esac; shift ;;
         --uninstall)  UNINSTALL=1 ;;
         -) ;;
@@ -191,7 +190,7 @@ else
     rm -rf "$tmp"
 fi
 VOICE_PKGS=""
-[ "$VOICE" = on ] && VOICE_PKGS="numpy sounddevice sherpa-onnx pyserial"
+[ "$VOICE" = on ] && VOICE_PKGS="numpy sherpa-onnx pyserial"
 # Python 3.10+: use one that's already here, or fetch a private copy with uv
 # (into ~/.tokki only; nothing system-wide).
 PY=""
@@ -215,7 +214,7 @@ say "Helper ready in ~/.tokki"
 step "3/$STEPS  Saving your display settings"; STEP="Saving your display settings"
 mkdir -p "$(dirname "$CONFIG_FILE")"
 touch "$CONFIG_FILE"
-for kv in "style=$STYLE" "clawd=$CLAWD" "sessions=$SESSIONS" "fable=$FABLE" "credits=$CREDITS" "clock=$( [ "$CLOCK" = on ] && echo auto || echo off )" "brightness=$BRIGHTNESS" "awake=$AWAKE" "voice=$VOICE" "voice_out=$VOICE_OUT"; do
+for kv in "style=$STYLE" "clawd=$CLAWD" "sessions=$SESSIONS" "fable=$FABLE" "credits=$CREDITS" "clock=$( [ "$CLOCK" = on ] && echo auto || echo off )" "brightness=$BRIGHTNESS" "awake=$AWAKE" "voice=$VOICE"; do
     k="${kv%%=*}"; v="${kv#*=}"
     grep -vE "^[[:space:]]*$k[[:space:]]*=" "$CONFIG_FILE" > "$CONFIG_FILE.tmp" || true
     echo "$k = $v" >> "$CONFIG_FILE.tmp"
@@ -299,8 +298,6 @@ if [ "$VOICE" = on ]; then
         launchctl unload "$VOICE_PLIST" 2>/dev/null || true
         launchctl load -w "$VOICE_PLIST"
     fi
-    [ "$VOICE_OUT" = mac ] && say "Answers play on this Mac's sound output (or the speaker it's connected to)." \
-                           || say "Answers play on the Tokki's own speaker."
     say "Press the Tokki's middle key (or hold the screen), ask, and pause: it answers out loud."
     say "If macOS asks to let Python find devices on your local network, click Allow."
 else

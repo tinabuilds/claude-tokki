@@ -4,6 +4,8 @@
 
 A fork of [Clawdmeter](https://github.com/HermannBjorgvin/Clawdmeter) by Hermann Björgvin. All credit for the original firmware, daemon and Clawd animations goes to him. Built and tested on the **Waveshare ESP32-S3-Touch-AMOLED-2.16** with macOS. The 3D-printed Clawd stand it sits in (key caps read **Y / mic / N**) is on MakerWorld.
 
+**Bought one on Etsy?** Go to [tinabuilds.dev/tokki](https://tinabuilds.dev/tokki): pick the look, paste one line into Terminal, connect Bluetooth. The rest of this page is for building your own.
+
 What this fork changes:
 
 - **Usage is the home page**: ring gauges for the 480x480 screen, inner ring = 5-hour window, outer ring = weekly, big Tiempos digits in the middle. A short **pace tick** on each ring marks how much of the window has gone by; the ring turns orange when usage runs ahead of it
@@ -42,7 +44,7 @@ The hooks only write small files under `~/.config/`; the daemon carries them to 
 Optional:
 
 - **Session names**: the sessions page uses each session's title. Titles that aren't plain English are shortened to an English label by a local [Ollama](https://ollama.com) model (`qwen3.5:9b`, set in `daemon/tokki_extras.py`). Without Ollama those rows just show no name
-- **Middle (mic) key**: talks to a separate voice app on the Mac over Wi-Fi, which isn't in this repo. Without it the key shows a hint and does nothing else. `tools/wifi_setup.py` puts the board on your Wi-Fi. A press or a hold both count as a mic press while the Mac is connected; hold 3 s + release only re-pairs when the board is not connected, so holding the key to talk never drops the bond
+- **Talk to Claude (middle key)**: press it, ask out loud, and Claude answers through the board's speaker. `daemon/tokki_voice.py` turns speech into text on the Mac (SenseVoice), asks Claude Code with no tools, and streams the answer to the board over Wi-Fi. `tools/tokki-setup.sh --voice on` installs it and puts the board on your 2.4 GHz Wi-Fi over USB. Hold 3 s + release only re-pairs when the board is not connected, so holding the key never drops the bond
 
 Same licensing caveat as upstream applies (see below): proprietary fonts and Clawd assets, no license granted. Not affiliated with Anthropic.
 

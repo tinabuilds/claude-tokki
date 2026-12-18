@@ -69,6 +69,7 @@ static bool need_advertise = false;
 // NimBLE host-task callbacks, consumed by ble_tick() on the loop task.
 static const uint16_t CONN_HANDLE_NONE  = 0xFFFF;
 static const uint16_t DESIRED_TIMEOUT   = 600;   // ×10ms = 6s, matches PPCP
+static const uint16_t DESIRED_LATENCY   = 20;    // skippable events: 30ms*21 = 630ms worst case
 static volatile uint16_t param_fix_handle = CONN_HANDLE_NONE;  // pending retry
 static volatile uint32_t param_fix_at_ms  = 0;                 // when to send it
 static volatile uint16_t param_fix_spent  = CONN_HANDLE_NONE;  // one per connection
@@ -378,7 +379,10 @@ void ble_tick(void) {
         param_fix_spent  = h;
         if (server && server->getConnectedCount() > 0) {
             Serial.println("BLE: requesting 6s supervision timeout");
-            server->updateConnParams(h, 12, 24, 0, DESIRED_TIMEOUT);
+            // Keep peripheral latency: with lat=0 the link wakes the shared radio
+            // every 15 ms and Wi-Fi (voice) drops about once a minute. macOS
+            // itself offers lat=22; Apple's rule is itvl_max*(lat+1) <= 2 s.
+            server->updateConnParams(h, 12, 24, DESIRED_LATENCY, DESIRED_TIMEOUT);
         }
     }
 }

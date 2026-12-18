@@ -290,7 +290,7 @@ class Board:
         return s
 
     def _run(self):
-        wait = 5
+        wait, fails = 5, 0
         while True:
             try:
                 s = self._connect()
@@ -298,10 +298,15 @@ class Board:
                 print(f"[board] {e!r}", flush=True)
                 s = None
             if s is None:
-                time.sleep(wait)
-                wait = min(wait * 2, 60)
+                fails += 1
+                # First minute after losing the board (replugged, moved to a charger):
+                # knock every 3 s so the screen isn't stuck on "Not listening".
+                # After that it's probably away; back off so we don't scan all night.
+                time.sleep(3 if fails <= 20 else wait)
+                if fails > 20:
+                    wait = min(wait * 2, 60)
                 continue
-            wait = 5
+            wait, fails = 5, 0
             s.settimeout(None)
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.ver = 1
@@ -315,7 +320,7 @@ class Board:
                 pass
             self._drop(s)
             print("[board] disconnected, reconnecting", flush=True)
-            time.sleep(5)
+            time.sleep(1)
 
     def _heartbeat(self, s):
         # A reflashed / rebooted board leaves a half-open socket: only a write finds out.

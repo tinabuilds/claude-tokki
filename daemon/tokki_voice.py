@@ -77,7 +77,9 @@ ZH_VOICES = ["Tingting", "Lilian", "Yu-shu", "Meijia"]
 PROMPT = """You are the voice of Claude Tokki, a little desk screen. Everything you write is read out loud by text-to-speech, word for word, so:
 - Usually one to three short sentences, spoken style. No markdown, lists, tables, links, code, file paths or emoji.
 - Answer in the language you were asked in.
-- You have no tools here: you can't read files, browse, run anything or send messages. If asked to, say it's something to do at the computer.
+- You can search the web for things that change: weather, news, opening hours, scores, prices. Say a few words first ("Let me look that up."), search once, then give just the answer. For weather or anything local, ask which city if you don't know it.
+- Weather: don't search. Fetch https://geocoding-api.open-meteo.com/v1/search?name=CITY&count=1 for latitude and longitude, then https://api.open-meteo.com/v1/forecast?latitude=LAT&longitude=LON&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=2&timezone=auto (add &temperature_unit=fahrenheit in the US). Weather codes: 0 clear, 1-3 partly cloudy to overcast, 45-48 fog, 51-67 drizzle or rain, 71-77 snow, 80-82 showers, 95+ thunderstorm.
+- You can't read files, run anything or send messages. If asked to, say it's something to do at the computer.
 - The question comes from speech recognition and may have misheard words: go with the most likely meaning, and if two readings both make sense, ask which one.
 It is now {now}."""
 
@@ -269,8 +271,9 @@ class Board:
 
     def _connect(self):
         cands = [BOARD_HOST]
-        with contextlib.suppress(OSError):
-            cands.append(IP_CACHE.read_text().strip())
+        if BOARD_HOST == "tokki.local":            # a board named in TOKKI_BOARD is the only one
+            with contextlib.suppress(OSError):
+                cands.append(IP_CACHE.read_text().strip())
         for host in cands:
             try:
                 return socket.create_connection((host, BOARD_PORT), timeout=2)
@@ -385,7 +388,12 @@ class Brain:
         self.cwd.mkdir(parents=True, exist_ok=True)
         cmd = [claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                "--verbose", "--include-partial-messages", "--model", MODEL,
-               "--tools", "", "--strict-mcp-config",
+               # Web search only: no files, no shell, no fetching pages. Anyone in the
+               # room can talk to it, so it gets nothing that reaches the buyer's Mac.
+               # Weather comes from Open-Meteo (no key); WebFetch is allowed for that host only.
+               "--tools", "WebSearch,WebFetch",
+               "--allowedTools", "WebSearch", "WebFetch(domain:api.open-meteo.com)",
+               "WebFetch(domain:geocoding-api.open-meteo.com)", "--strict-mcp-config",
                # project settings only (an empty folder): keeps the Tokki's own
                # Claude Code hooks from showing this as a session on the screen
                "--setting-sources", "project",
@@ -421,6 +429,7 @@ class Brain:
         msg = {"type": "user", "message": {"role": "user", "content": text}}
         self.p.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
         self.p.stdin.flush()
+        said = False
         while True:
             e = self.events.get(timeout=180)
             if e is None:
@@ -428,7 +437,15 @@ class Brain:
             t = e.get("type")
             if t == "stream_event":
                 ev = e["event"]
+                if ev.get("type") == "content_block_start" and not said \
+                        and ev.get("content_block", {}).get("type") == "tool_use":
+                    said = True   # a search takes seconds: say so instead of going quiet
+                    yield ("我查一下。" if re.search(r"[\u4e00-\u9fff]", text) else "Let me check.")
+                if ev.get("type") == "content_block_start" and said \
+                        and ev.get("content_block", {}).get("type") == "text":
+                    yield " "     # text after a search would run into the sentence before it
                 if ev.get("type") == "content_block_delta" and ev["delta"].get("type") == "text_delta":
+                    said = True
                     yield ev["delta"]["text"]
             elif t == "result":
                 if e.get("is_error"):
